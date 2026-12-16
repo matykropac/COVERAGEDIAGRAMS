@@ -471,7 +471,7 @@ def _cfg():
 
 
 def _par_pattern_metadata(pattern):
-    if not isinstance(pattern,core.ParScanPattern):
+    if not core.is_par_pattern(pattern):
         return None
     return {name:getattr(pattern,name) for name in (
         "scan_mode","steering_loss_db_per_deg","detection_model",
@@ -552,7 +552,7 @@ def _pattern(config, *, preserve_saved=True):
         import dataclasses
         saved=((st.session_state.get("result") or {}).get("antenna_pattern")
                if preserve_saved else None)
-        base=saved if isinstance(saved,core.ParScanPattern) else core.builtin_par_pattern()
+        base=saved if core.is_par_pattern(saved) else core.builtin_par_pattern()
         pattern=dataclasses.replace(base,**_par_model_metadata())
         pattern.validate_model()
         return pattern
@@ -612,7 +612,7 @@ def _open_cdproj(data):
     stored_pattern=result.get("antenna_pattern")
     if cfg.radar_mode=="PAR-NG" or airport_data.get("par_model"):
         _restore_par_model_metadata(meta,stored_pattern
-            if isinstance(stored_pattern,core.ParScanPattern) else None)
+            if core.is_par_pattern(stored_pattern) else None)
     else:
         _restore_par_model_metadata({},core.builtin_par_pattern())
     fresh=core.solve(cfg,result["terrain"],result["site_height"],

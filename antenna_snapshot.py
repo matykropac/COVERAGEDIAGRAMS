@@ -22,7 +22,7 @@ def pack(pattern):
     """Return (JSON-only metadata, array dict) without losing custom diagrams."""
     if pattern is None:
         return {"kind": "none"}, {}
-    if isinstance(pattern, core.ParScanPattern):
+    if core.is_par_pattern(pattern):
         metadata = {f.name: getattr(pattern, f.name)
                     for f in fields(core.ParScanPattern)
                     if f.name not in ("angles_deg", "gains_db", "azimuths_deg", "gain_grid_db")}

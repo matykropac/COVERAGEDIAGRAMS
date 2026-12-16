@@ -13,7 +13,7 @@ STATE_LABELS={'covered':'Pokryto','blocked':'Nepokryto','unknown':'Neznámé DEM
 def sample_points(result, lat, lon, height_m):
     """Vectorized native-cell query. Returned arrays are flattened in input order."""
     c=result['config'];p=result.get('antenna_pattern')
-    if c.radar_mode!='PAR-NG' or not isinstance(p,core.ParScanPattern):
+    if c.radar_mode!='PAR-NG' or not core.is_par_pattern(p):
         raise ValueError('Inspektor vyžaduje vypočtený model PAR-NG.')
     lat,lon,height=np.broadcast_arrays(np.atleast_1d(np.asarray(lat,dtype=float)),
         np.asarray(lon,dtype=float),np.asarray(height_m,dtype=float))

@@ -73,3 +73,8 @@ oba přibližovací směry a posunutý práh, výškový zákon, šířku korido
 stíny překážek, neznámé DEM, meze sektoru/dosahu, obnovu nastavení,
 neaktuální výsledky, skutečné UI a klientský posuvník bez serverového triggeru.
 Exporty se znovu načítají a kontrolují včetně rozlišení PNG a původu dat.
+
+Test aktualizace Streamlitu ponechává výsledek ve staré generaci modulu a
+načítá inspektor z nové. Ověřuje celý panel, bod, koridor i export a zachování
+vlastního diagramu a parametrů. Chybějící či nekompatibilní model zobrazí pokyn
+k obnově/přepočtu, místo aby panel spadl nebo podsunul výchozí anténu.

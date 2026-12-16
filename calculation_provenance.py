@@ -3,7 +3,7 @@ import hashlib
 import json
 import numpy as np
 
-SOFTWARE_REVISION='2026.12.16-par-approach-1'
+SOFTWARE_REVISION='2026.12.16-par-approach-2'
 
 
 def obstacle_inputs(result):
