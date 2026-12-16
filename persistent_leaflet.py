@@ -16,6 +16,15 @@ _HTML='''<div id="cd-persistent-map" role="application" aria-label="Radar covera
   <div class="cd-terrain-plot"><canvas id="cd-terrain-canvas" aria-label="Graf terénního profilu a spodní hranice radarového krytí"></canvas></div>
   <div class="cd-terrain-legend"><span><i class="cd-terrain-swatch"></i>Terén AMSL</span><span><i class="cd-lower-swatch"></i>Spodní hranice krytí</span><span><i class="cd-selected-swatch"></i>Vybraný bod</span></div>
 </section>
+<section id="cd-approach-panel" hidden aria-label="Přiblížení PAR a inspektor">
+  <strong id="cd-approach-title">PŘIBLÍŽENÍ PAR</strong>
+  <div id="cd-approach-slider-row">
+    <label for="cd-approach-slider">Poloha letadla · vzdálenost před prahem</label>
+    <input id="cd-approach-slider" type="range" min="0" max="1" step="1" value="0">
+  </div>
+  <canvas id="cd-approach-canvas" aria-label="Profil přiblížení: výška cíle a terén"></canvas>
+  <div id="cd-approach-details" aria-live="polite"></div>
+</section>
 <div id="cd-map-status" aria-live="polite"></div>'''
 _CSS="""
 #cd-persistent-map { width:100%;height:100dvh;min-height:0;
@@ -97,6 +106,18 @@ _CSS="""
 """
 # Read the trusted JS module only from the application repository.
 _JS=(_DIR/"assets"/"persistent_leaflet.js").read_text(encoding="utf-8")
+_CSS+='''
+#cd-approach-panel{position:absolute;right:20px;bottom:26px;z-index:1060;
+ width:min(760px,calc(100vw - 520px));max-height:58dvh;overflow:auto;box-sizing:border-box;
+ padding:12px 16px;border:1px solid #52758e;border-radius:12px;background:#102137f5;
+ color:#e4f1fa;font:12px/1.45 system-ui;box-shadow:0 6px 25px #0007}
+#cd-approach-panel[hidden]{display:none}
+#cd-approach-title{display:block;color:#81d6fc;font-size:12px;margin-bottom:6px}
+#cd-approach-slider{width:100%;accent-color:#58c6f0}
+#cd-approach-canvas{display:block;width:100%;height:160px;cursor:crosshair}
+#cd-approach-details{white-space:pre-line;padding-top:7px;border-top:1px solid #36536b;font-size:11px}
+@media(max-width:850px){#cd-approach-panel{right:10px;width:calc(100vw - 20px)}}
+'''
 
 def show_persistent_map(payload):
     """Return one-time radar/polygon action; the map itself survives widget reruns."""

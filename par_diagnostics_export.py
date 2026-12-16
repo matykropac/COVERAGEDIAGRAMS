@@ -48,7 +48,10 @@ def make_diagnostics_zip(result, altitude_ft, *, reference="AMSL"):
         "04_limit_AZ":limiter_az,
         "05_limit_EL":limiter_el,
     }
+    calculation=core.calculation_metadata(result)
     manifest={
+        "calculation":calculation,
+        "scan_model":pattern.scan_mode,
         "format":"COVERAGEDIAGRAMS PAR AESA DIAGNOSTICS",
         "altitude_ft":int(altitude_ft),"reference":reference,
         "mode":pattern.coverage_mode,
@@ -57,7 +60,7 @@ def make_diagnostics_zip(result, altitude_ft, *, reference="AMSL"):
         "pattern_sha256":pattern.source_sha256,
         "pattern_calibration":"not verified",
         "EL_pattern":"analytic Gaussian, NOT measured",
-        "scan_schedule":"provisional uniform beam commands",
+        "scan_schedule":calculation['par_detection']['scan_assumption'],
         "propagation":"effective earth, terrain line of sight; user-entered gas/rain dB/km",
         "limitations":"Not a certified Pd map. No measured EL gain, absolute channel RF budget, diffraction or clutter.",
         "radar":asdict(result["config"]),

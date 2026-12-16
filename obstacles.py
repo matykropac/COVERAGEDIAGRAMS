@@ -125,6 +125,37 @@ def obstacle_polygon(obstacle, radar_lat, radar_lon):
     return [[float(y), float(x)] for y, x in
             zip(np.r_[outer_lat, inner_lat], np.r_[outer_lon, inner_lon])]
 
+def polygon_footprint(obstacle, radar_lat, radar_lon):
+    """Use one local EN footprint for both the solver and point diagnosis."""
+    from shapely.geometry import Polygon
+    vertices = []
+    for lat, lon in obstacle['coordinates']:
+        azimuth, _, radius = GEOD.inv(radar_lon, radar_lat, float(lon), float(lat))
+        vertices.append((radius*np.sin(np.radians(azimuth)),
+                         radius*np.cos(np.radians(azimuth))))
+    return Polygon(vertices), vertices
+
+
+def polygon_ray_entry(footprint, bearing, max_distance):
+    """First intersection distance, or None when the finite radial misses."""
+    from shapely.geometry import LineString
+    angle = np.radians(bearing)
+    ray = LineString([(0., 0.), (float(max_distance)*np.sin(angle),
+                                float(max_distance)*np.cos(angle))])
+    cut = ray.intersection(footprint)
+    points = []
+    def collect(geom):
+        if geom.is_empty:
+            return
+        if hasattr(geom, 'geoms'):
+            for part in geom.geoms:
+                collect(part)
+        elif hasattr(geom, 'coords'):
+            points.extend(geom.coords)
+    collect(cut)
+    return min(np.hypot(x, y) for x, y in points) if points else None
+
+
 def _polygon_ray_indices(azimuths, footprint, vertices):
     """Preselect rays in a polygon's angular envelope relative to the radar."""
     from shapely.geometry import Point
@@ -161,13 +192,7 @@ def apply_obstacles(result, obstacles):
             b_start, span, r_start, r_end = arc_parameters(o, c.lat, c.lon)
             ray_indices = np.flatnonzero(((np.asarray(az) - b_start) % 360) <= span + 1e-5)
         elif kind == 'polygon':
-            from shapely.geometry import Polygon, LineString
-            vertices = []
-            for lat, lon in o['coordinates']:
-                az_vertex, _, radius_vertex = GEOD.inv(c.lon, c.lat, float(lon), float(lat))
-                vertices.append((radius_vertex*np.sin(np.radians(az_vertex)),
-                                 radius_vertex*np.cos(np.radians(az_vertex))))
-            footprint = Polygon(vertices)
+            footprint, vertices = polygon_footprint(o, c.lat, c.lon)
             ray_indices = _polygon_ray_indices(az, footprint, vertices)
         else:
             bearing, _, radius = GEOD.inv(c.lon, c.lat, float(o['lon']), float(o['lat']))
@@ -179,24 +204,9 @@ def apply_obstacles(result, obstacles):
         for j in ray_indices:
             bearing_ray = az[j]
             if kind == 'polygon':
-                angle_rad = np.radians(bearing_ray)
-                ray = LineString([(0., 0.),
-                                  (float(distances[-1])*np.sin(angle_rad),
-                                   float(distances[-1])*np.cos(angle_rad))])
-                cut = ray.intersection(footprint)
-                if cut.is_empty:
+                entry = polygon_ray_entry(footprint, bearing_ray, distances[-1])
+                if entry is None:
                     continue
-                points = []
-                def collect(geom):
-                    if hasattr(geom, 'geoms'):
-                        for part in geom.geoms:
-                            collect(part)
-                    elif hasattr(geom, 'coords'):
-                        points.extend(geom.coords)
-                collect(cut)
-                if not points:
-                    continue
-                entry = min(np.hypot(x, y) for x, y in points)
             elif kind == 'arc':
                 clockwise = (float(bearing_ray) - b_start) % 360.0
                 if clockwise > span + 1e-8:

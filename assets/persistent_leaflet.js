@@ -313,6 +313,7 @@ function init(s) {
     environment:L.featureGroup().addTo(s.map),
     aircraft:L.featureGroup().addTo(s.map),
     parSector:L.featureGroup().addTo(s.map),
+    approach:L.featureGroup().addTo(s.map),
   };
   s.controls={layers:null,draw:null};
   s.aircraft=new Map();
@@ -329,6 +330,9 @@ function init(s) {
       const raw=geodesic([Number(radar.lat),Number(radar.lon)],ev.latlng).az;
       const bearing=parSnapBearing(s,raw).bearing;
       s.trigger("action",{type:"par_aim",bearing,
+                            id:Date.now()+"-"+Math.random().toString(36).slice(2)});
+    }else if(tool==="Inspect"){
+      s.trigger("action",{type:"inspect_par",lat:ev.latlng.lat,lon:ev.latlng.lng,
                             id:Date.now()+"-"+Math.random().toString(36).slice(2)});
     }else if(tool==="Validate"){
       s.trigger("action",{type:"validate_los",lat:ev.latlng.lat,lon:ev.latlng.lng,
@@ -379,6 +383,7 @@ function init(s) {
       if(!s.map||!node.isConnected)return;
       s.map.invalidateSize({pan:false,animate:false});
       if(s.selection)drawTerrain(s);
+      if(s.latest?.approach)drawApproach(s);
     });
   };
   s.resizeObserver=new ResizeObserver(size);
@@ -901,6 +906,98 @@ function updateRange(s,data){
   circle.bindTooltip("RANGE · "+nm+" NM ("+(nm*1.852).toFixed(2)+" km)",{sticky:true});
   circle.addTo(s.groups.range);
 }
+const APPROACH_COLORS={covered:'#37c9a0',blocked:'#ef6c72',unknown:'#e5b552',outside:'#8796aa',unavailable:'#8796aa'};
+const APPROACH_STATES={covered:'POKRYTO',blocked:'NEPOKRYTO',unknown:'NEZNÁMÉ DEM',outside:'MIMO VÝPOČET',unavailable:'NEDOLOŽENÝ KANÁL'};
+const apNumber=(value,digits=1)=>typeof value==='number'&&Number.isFinite(value)?value.toFixed(digits):'—';
+function approachDetails(p){
+  if(!p)return '';
+  const blocker=p.blocker;
+  return (APPROACH_STATES[p.state]||p.state)+' · '+apNumber(p.height_m)+' m AMSL'+
+    ' · '+apNumber(p.lat,6)+'°, '+apNumber(p.lon,6)+'°\n'+
+    'AZ: '+(APPROACH_STATES[p.az_state]||'—')+' · '+apNumber(p.az_margin_db)+' dB  |  '+
+    'EL: '+(APPROACH_STATES[p.el_state]||'—')+' · '+apNumber(p.el_margin_db)+' dB\n'+
+    'Rezerva nad horizontem: '+apNumber(p.clearance_m)+' m · vzdálenost od radaru: '+apNumber(p.distance_m/1000,2)+' km\n'+
+    (blocker?'Horizont určuje: '+blocker.name+' · '+apNumber(blocker.distance_m/1000,2)+' km od radaru\n':'')+
+    'Nejbližší výpočetní vzorek: posun '+apNumber(p.sampling_offset_m)+' m · '+p.scan_mode+'\n'+
+    (p.causes||[]).join(' ')+'\nRF rezerva je modelová; sama nepotvrzuje LOS ani měřenou detekci.';
+}
+function drawApproach(s){
+  const canvas=s.root.querySelector('#cd-approach-canvas');
+  const points=s.latest?.approach?.centerline;
+  if(!canvas||!points?.length)return;
+  const rect=canvas.getBoundingClientRect();if(rect.width<1)return;
+  const ratio=window.devicePixelRatio||1,w=rect.width,h=160;
+  canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);
+  const ctx=canvas.getContext('2d');ctx.scale(ratio,ratio);ctx.clearRect(0,0,w,h);
+  const values=points.flatMap(p=>[p.height_m,p.terrain_m]).filter(v=>typeof v==='number'&&Number.isFinite(v));
+  const lo=Math.min(...values)-30,hi=Math.max(...values)+60;
+  const max=points[points.length-1].along_m;
+  const x=p=>42+(w-55)*p.along_m/max,y=v=>h-25-(h-45)*(v-lo)/Math.max(1,hi-lo);
+  ctx.font='10px system-ui';ctx.fillStyle='#bad6e9';ctx.strokeStyle='#34516b';ctx.lineWidth=1;
+  for(let n=0;n<3;n++){
+    const alt=lo+(hi-lo)*n/2;ctx.fillText(Math.round(alt)+' m',0,y(alt));
+    ctx.beginPath();ctx.moveTo(40,y(alt));ctx.lineTo(w,y(alt));ctx.stroke();
+  }
+  ctx.fillText('0 · práh',42,h-7);ctx.fillText(apNumber(max/1000,1)+' km před prahem',w-130,h-7);
+  for(let i=1;i<points.length;i++){
+    const a=points[i-1],b=points[i];
+    if(typeof a.terrain_m==='number'&&typeof b.terrain_m==='number'){
+      ctx.strokeStyle='#a5bd87';ctx.lineWidth=1.5;ctx.beginPath();
+      ctx.moveTo(x(a),y(a.terrain_m));ctx.lineTo(x(b),y(b.terrain_m));ctx.stroke();
+    }
+    ctx.strokeStyle=APPROACH_COLORS[b.state]||'#8796aa';ctx.lineWidth=2.5;ctx.beginPath();
+    ctx.moveTo(x(a),y(a.height_m));ctx.lineTo(x(b),y(b.height_m));ctx.stroke();
+  }
+  const p=points[s.approachIndex||0];ctx.strokeStyle='#fff';ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(x(p),15);ctx.lineTo(x(p),h-24);ctx.stroke();
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(x(p),y(p.height_m),4,0,Math.PI*2);ctx.fill();
+}
+export function setApproachStation(s,value){
+  const points=s.latest?.approach?.centerline;if(!points?.length)return;
+  const n=Number(value);s.approachIndex=Math.max(0,Math.min(points.length-1,Number.isFinite(n)?Math.round(n):0));
+  const p=points[s.approachIndex];
+  s.approachMarker?.setLatLng([p.lat,p.lon]);
+  s.approachMarker?.setStyle({color:'#fff',fillColor:APPROACH_COLORS[p.state]||'#8796aa'});
+  const title=s.root.querySelector('#cd-approach-title'),slider=s.root.querySelector('#cd-approach-slider');
+  const details=s.root.querySelector('#cd-approach-details');
+  if(title)title.textContent='✈ RWY '+(s.latest.approach.parameters?.runway_label||'')+' · '+apNumber(p.along_m/1000,2)+' km před prahem';
+  if(slider)slider.value=String(s.approachIndex);
+  if(details)details.textContent=approachDetails(p);
+  drawApproach(s);
+}
+function updateApproach(s,data){
+  const panel=s.root.querySelector('#cd-approach-panel');if(!panel)return;
+  const sig=data.approachVersion||'empty';if(s.last.approach===sig)return;
+  s.last.approach=sig;s.groups.approach.clearLayers();s.approachMarker=null;
+  const approach=data.approach,point=data.inspection;
+  panel.hidden=!approach&&!point;if(panel.hidden)return;
+  if(s.profilePanel)s.profilePanel.hidden=true;
+  L.DomEvent.disableClickPropagation(panel);L.DomEvent.disableScrollPropagation(panel);
+  const sliderRow=s.root.querySelector('#cd-approach-slider-row'),canvas=s.root.querySelector('#cd-approach-canvas');
+  sliderRow.hidden=!approach;canvas.hidden=!approach;
+  canvas.style.display=approach?'block':'none';
+  if(approach){
+    L.geoJSON(approach.geojson,{style:f=>({color:f.properties.color,weight:.3,fillOpacity:.32}),
+      onEachFeature:(f,layer)=>layer.on('click',()=>setApproachStation(s,f.properties.station))}).addTo(s.groups.approach);
+    const points=approach.centerline;
+    L.polyline(points.map(p=>[p.lat,p.lon]),{color:'#b8e4ff',weight:2,interactive:false}).addTo(s.groups.approach);
+    s.approachMarker=L.circleMarker([points[0].lat,points[0].lon],{radius:8,weight:2,fillOpacity:1}).addTo(s.groups.approach);
+    s.approachMarker.bindTooltip('✈ Bod na přiblížení');
+    const slider=s.root.querySelector('#cd-approach-slider');slider.max=String(points.length-1);
+    slider.oninput=()=>setApproachStation(s,slider.value);
+    canvas.onclick=ev=>{const r=canvas.getBoundingClientRect();setApproachStation(s,(ev.clientX-r.left-42)/Math.max(1,r.width-55)*(points.length-1));};
+    setApproachStation(s,s.approachIndex??points.length-1);
+  }else{
+    s.root.querySelector('#cd-approach-title').textContent='INSPEKTOR BODU PAR';
+    s.root.querySelector('#cd-approach-details').textContent=approachDetails(point);
+    L.circleMarker([point.lat,point.lon],{radius:8,color:'#fff',weight:2,
+      fillColor:APPROACH_COLORS[point.state]||'#8796aa',fillOpacity:1}).addTo(s.groups.approach);
+    if(point.inside){
+      L.polyline([[point.lat,point.lon],[point.sampled_lat,point.sampled_lon]],
+        {color:'#fff',dashArray:'3 4',weight:1,interactive:false}).addTo(s.groups.approach);
+    }
+  }
+}
 function update(s){
   if(!s.ready)return;
   const data=s.latest||{};
@@ -917,6 +1014,7 @@ function update(s){
   updateSensorRegistry(s,data);
   updateParSector(s,data);
   updateProfile(s,data);
+  updateApproach(s,data);
   updateEnvironment(s,data);
   updateMode(s,data);
   updateLive(s,data);

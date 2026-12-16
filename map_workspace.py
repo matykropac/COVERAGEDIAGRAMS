@@ -303,7 +303,9 @@ def position_layers_export_dialog():
 
 
 def _airport_project_metadata():
+    from par_approach_ui import setup_metadata
     return {
+        "par_approach":setup_metadata(st.session_state),
         "airport_icao":st.session_state.get("ws_airport_code",""),
         "airport_runways":st.session_state.get("ws_airport_geometry") or [],
         "airspaces":st.session_state.get("ws_airspaces") or [],
@@ -316,6 +318,8 @@ def _airport_project_metadata():
 
 def _restore_airport_metadata(meta):
     saved=meta.get("source_ui") or {}
+    from par_approach_ui import restore_setup
+    restore_setup(st.session_state,saved.get("par_approach"))
     # The ASR display choice shares the PSR solver but is retained in
     # project metadata, so reopening CDPROJ restores the correct dialog.
     ui=saved.get("radar_ui_mode")
@@ -599,6 +603,8 @@ def _open_cdproj(data):
     """Restore a saved project through the original validated calculation path."""
     result,meta=load_project(data)
     airport_data=meta.get("source_ui") or {}
+    from par_approach_ui import validated_setup
+    validated_setup(airport_data.get("par_approach"))
     if airport_data.get("airport_icao") and airport_data.get("airport_runways"):
         validate_saved_geometry(airport_data["airport_icao"],airport_data["airport_runways"])
     validate_saved_airspaces(airport_data.get("airspaces",[]))
@@ -2246,6 +2252,14 @@ def _draw_map_folium(*, export_only=False, export_levels=()):
                     new_obstacle_dialog()
     st.session_state["ws_map_html"]=m.get_root().render().encode("utf-8")
 
+def _approach_stale(result):
+    return result is not None and (
+        _cfg()!=result['config'] or
+        result.get('obstacles_signature')!=obstacle_signature(st.session_state.get('obstacles',[])) or
+        (result['config'].radar_mode=='PAR-NG' and
+         _par_model_metadata()!=_par_pattern_metadata(result.get('antenna_pattern'))))
+
+
 def _draw_map():
     """Render one persistent JS Leaflet instance; Python only sends changed data."""
     import json
@@ -2438,7 +2452,11 @@ def _draw_map():
          "revision":item.revision}
         for item in registry.values()
     ]
+    from par_approach_ui import map_payload
+    approach_data=map_payload(st.session_state,result,stale=_approach_stale(result))
     payload={
+        **approach_data,
+        "approachVersion":signature(approach_data),
         "center":list(initial_center),
         "zoom":8 if site else (10 if runways_for_view else 2),
         "radar":({"lat":site[0],"lon":site[1],
@@ -2496,6 +2514,14 @@ def _draw_map():
                     st.session_state["ws_selected_obstacle"]={
                         "kind":kind,"id":identifier,"token":event_id}
                     obstacles_dialog()
+            elif action.get("type")=="inspect_par" and payload["tool"]=="Inspect" and not _approach_stale(result):
+                try:
+                    from par_approach_ui import inspect_clicked
+                    lat,lon=coordinates_from_map_click({"lat":action["lat"],"lng":action["lon"]})
+                    inspect_clicked(st.session_state,result,lat,lon)
+                    st.rerun()
+                except (ValueError,TypeError,KeyError) as exc:
+                    st.warning("Inspektor bodu: "+str(exc))
             elif action.get("type")=="validate_los" and payload["tool"]=="Validate":
                 try:
                     lat,lon=coordinates_from_map_click({
@@ -2693,6 +2719,8 @@ def _map_tool():
         return "PAR_AIM"
     if st.session_state.get("ws_radar_site_picking"):
         return "Radar"
+    if st.session_state.get("ws_section")=="PŘIBLÍŽENÍ":
+        return "Inspect" if st.session_state.get("ap_mode")=="Bod v mapě" else "Approach"
     return {
         "MAPA": "Prohlížení",
         "RADAR": "Prohlížení",  # Site picking requires explicit request.
@@ -2780,7 +2808,7 @@ def render_workspace():
     st.session_state["ws_openaip"]=True
 
     next_section=st.session_state.pop("ws_next_section",None)
-    if next_section in ("MAPA","RADAR","PŘEKÁŽKY","POZICE","TERÉN","EXPORT","VALIDACE","LAB"):
+    if next_section in ("MAPA","RADAR","PŘEKÁŽKY","POZICE","TERÉN","EXPORT","VALIDACE","LAB","PŘIBLÍŽENÍ"):
         st.session_state["ws_section"]=next_section
 
     from workspace_theme import COMMON_CSS
@@ -2855,6 +2883,7 @@ def render_workspace():
                 for name,symbol,label,tip in (
                     ("MAPA","▧","MAPA","Mapa a krytí"),
                     ("RADAR","◉","RADAR","Radar / výpočet"),
+                    ("PŘIBLÍŽENÍ","↘","PAR RWY","Přiblížení PAR a inspektor bodu"),
                     ("LAB","⌁","LAB","Anténní laboratoř"),
                     ("VALIDACE","✓","TEST","Matematická kontrola LOS"),
                     ("TERÉN","△","TERÉN","Terén / DEM"),
@@ -2879,6 +2908,7 @@ def render_workspace():
             st.markdown('<div class="cd-panel-title">'+
                 {"MAPA":"MAPA / ANALÝZA","RADAR":"RADAR / ENGINE",
                  "VALIDACE":"VALIDACE / LOS",
+                 "PŘIBLÍŽENÍ":"PAR / PŘIBLÍŽENÍ A BOD",
                  "TERÉN":"TERÉN / 3D","PŘEKÁŽKY":"VRSTVY / OBSTACLES",
                  "POZICE":"AVIATION / GEODATA","EXPORT":"EXPORT STUDIO","LAB":"ANTENNA LAB"}.get(
                     st.session_state.get("ws_section","MAPA"),"MAPA")+
@@ -3182,6 +3212,9 @@ def render_workspace():
                             'padding:8px;border-radius:7px;text-decoration:none;font-weight:700">'
                             '↗ OTEVŘÍT VÝSLEDEK</a>',unsafe_allow_html=True)
 
+            elif section=="PŘIBLÍŽENÍ":
+                from par_approach_ui import render_controls
+                render_controls(result,stale=_approach_stale(result))
             elif section=="VALIDACE":
                 _render_los_validation(result)
             elif section=="RADAR":
