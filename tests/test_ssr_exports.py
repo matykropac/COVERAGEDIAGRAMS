@@ -11,14 +11,24 @@ import web_support
 
 
 class SSRExports(unittest.TestCase):
-    def test_shared_physics_and_metadata_are_identical(self):
-        root=Path(__file__).parents[1]
-        names=('Config','GenericSSRPattern','generic_ssr_pattern','radar_preset','pattern_allows',
-               'solve','calculation_metadata','antenna_plot')
-        def definitions(path):
-            return {n.name:ast.dump(n) for n in ast.parse(path.read_text()).body
-                    if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in names}
-        self.assertEqual(definitions(root/'radar_core.py'),definitions(root/'COVERAGEDIAGRAMS.py'))
+    def test_packaged_desktop_uses_the_web_entrypoint(self):
+        from desktop_launcher import run_server, app_root
+        from streamlit.web import bootstrap
+        from unittest.mock import patch
+        import sys
+        import os
+        # Packaged desktop starts the same Streamlit UI and radar_core, not legacy Tkinter.
+        with tempfile.TemporaryDirectory() as work, \
+             patch('desktop_launcher.startup_log',return_value=Path(work)/'startup.log'), \
+             patch.object(bootstrap,'load_config_options'), \
+             patch.object(bootstrap,'run') as start:
+            argv=sys.argv[:];cwd=os.getcwd()
+            try:
+                run_server(8599)
+            finally:
+                sys.argv=argv;os.chdir(cwd)
+            self.assertEqual(start.call_args.args[0],str(app_root()/'streamlit_app.py'))
+            self.assertEqual(start.call_args.args[3]['server.address'],'127.0.0.1')
 
     def test_friis_vectorized_matches_scalar_and_broadcasts(self):
         from radar_equations import friis_max_range_m

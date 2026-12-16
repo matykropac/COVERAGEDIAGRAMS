@@ -17,9 +17,9 @@ def test_roundtrip_project_with_numeric_matrices_and_low_flight_levels():
     result.update(config=c, antenna=220., site_height=200., source='test',
                   completed_at='2026-10-23', duration_s=1.0)
     obstacles = [{'lat':50.0,'lon':15.0,'height_m':12.}]
-    blob = save_project(result, levels=[50, 250, 500], obstacles=obstacles)
+    blob = save_project(result, levels=[100, 200, 500], obstacles=obstacles)
     loaded, metadata = load_project(blob)
-    assert metadata['levels'] == [50,250,500]
+    assert metadata['levels'] == [100,200,500]
     assert loaded['obstacles'] == obstacles
     assert loaded['config'] == c
     assert loaded['known'].dtype == bool

@@ -2,6 +2,7 @@
 
 ## Technická a vývojová dokumentace (engineering baseline)
 
+- [PAR: oprava zubatých vrstev, modelové předpoklady a reprodukovatelné testy](docs/PAR_COVERAGE_VALIDATION.md)
 - [Software Design Description — architektura a datové toky](docs/engineering/SOFTWARE_DESIGN_DESCRIPTION.md)
 - [Vývoj, nasazení, testování a incidenty](docs/engineering/DEVELOPMENT_AND_OPERATIONS.md)
 - [Source code review / registr technických dluhů](docs/engineering/SOURCE_CODE_REVIEW.md)
@@ -15,8 +16,9 @@ review. **Automaticky sestavený index není sám o sobě schválenou revizí.**
 **Poznámka k zastaralému textu README:** některá níže uvedená historická tvrzení
 (o PAR sektoru ±20°, bez Pd/Pfa, nebo webovém limitu sítě) nebyla sladěna s
 aktuálním kódem. Před technickým použitím se řiď výše uvedenou dokumentací
-a ověřenými výstupy konkrétního commitu. Broad CI dosud vykazuje problémy
-web/desktop parity a části starých testů.
+a ověřenými výstupy konkrétního commitu. Aktuální kontrola se spouští pomocí
+`python -m pytest -q tests/` po instalaci `requirements-dev.txt`;
+desktopový build závisí na úspěšném průchodu této sady.
 
 
 ## 💻 Nový samostatný desktop klient

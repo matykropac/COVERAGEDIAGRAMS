@@ -90,10 +90,11 @@ class CoverageDiagnosticsTests(unittest.TestCase):
         self.assertEqual(stats[90]["unknown_pct"], 100.)
 
     def test_side_view_renders_selected_ray_and_shadow(self):
-        from diagnostics_ui import side_view
+        from diagnostics_ui import radial_figure
         result = flat_result()
         info = diagnose(result, 90, 5., 3000)
-        fig = side_view(result, info)
+        fig = radial_figure(result, 90, 90.)
+        np.testing.assert_allclose(fig.axes[0].lines[0].get_ydata(), result["terrain"][90])
         self.assertEqual(len(fig.axes), 1)
         self.assertGreaterEqual(len(fig.axes[0].lines), 2)
         fig.clear()

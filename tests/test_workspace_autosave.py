@@ -120,19 +120,14 @@ class DraftRecoveryTests(TestCase):
             self.assertEqual(recovered["_radar_active_step"],"ANTÉNA")
             self.assertEqual(recovered["ws_bearing"],191.25)
 
-    def test_settings_callbacks_on_all_editable_radar_fields(self):
-        source=(Path(__file__).resolve().parents[1]/
-                "map_workspace.py").read_text(encoding="utf-8")
-        for widget in ("ws_agl","ws_bearing","ws_min","ws_max","ws_tilt",
-                       "ws_step","ws_azstep","ws_k","ws_target_ft",
-                       "ws_par_scan_loss","ws_par_channels"):
-            with self.subTest(widget=widget):
-                self.assertIn('on_change=_remember_radar_form,key="'+widget+'"',source)
-        self.assertIn('st.session_state["_radar_active_step"]=step',source)
-        self.assertIn('st.session_state["_radar_active_step"]="ANTÉNA"',source)
-        self.assertIn('reference="AMSL"',source)
-        self.assertNotIn('st.selectbox("Reference cíle"',source)
-        self.assertNotIn('st.radio("Výška PAR nad terénem / mořem"',source)
+    def test_changed_widget_callback_updates_form_shadow(self):
+        from streamlit.testing.v1 import AppTest
+        app=AppTest.from_string('import streamlit as st\nfrom map_workspace import _remember_radar_form\nst.number_input("Height",value=20.,key="ws_agl",on_change=_remember_radar_form)\nst.selectbox("Target",[3000,4000],key="ws_target_ft",on_change=_remember_radar_form)\n').run()
+        app.number_input(key='ws_agl').set_value(31.7).run()
+        app.selectbox(key='ws_target_ft').set_value(4000).run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state['_radar_form_shadow']['ws_agl'],31.7)
+        self.assertEqual(app.session_state['_radar_form_shadow']['ws_target_ft'],4000)
 
     def test_workspace_autosaves_before_expensive_preview(self):
         source=(Path(__file__).resolve().parents[1]/

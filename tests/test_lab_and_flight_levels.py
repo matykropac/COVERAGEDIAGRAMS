@@ -10,12 +10,17 @@ class FlightLevelCatalogTests(unittest.TestCase):
         expected=(2000,3000,4000,5000,6000,7000,9000,10000,12000,
                   15000,20000,25000,30000,35000,40000,
                   45000,50000,55000,60000,66000)
-        for mode in ("RL-2000","SSR"):
+        for mode in ("SSR",):
             with self.subTest(mode=mode):
                 self.assertEqual(core.flight_levels_for(mode),expected)
                 self.assertTrue(core.valid_flight_level(mode,66000))
                 self.assertFalse(core.valid_flight_level(mode,100))
                 self.assertFalse(core.valid_flight_level(mode,42000))
+
+    def test_psr_catalog_supports_low_approach_and_high_slices(self):
+        self.assertTrue(core.valid_flight_level("RL-2000",300))
+        self.assertTrue(core.valid_flight_level("RL-2000",42000))
+        self.assertFalse(core.valid_flight_level("RL-2000",66000))
 
     def test_par_remains_low_altitude(self):
         levels=core.flight_levels_for("PAR-NG")

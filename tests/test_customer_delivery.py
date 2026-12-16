@@ -15,7 +15,7 @@ class CustomerDeliverySmoke(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         config=core.Config(lat=50.,lon=15.,range_km=10.,step_m=1000.,
-                           az_step=10.,csc_enabled=False)
+                           az_step=5.,csc_enabled=False)
         terrain,site=core.demo_terrain(config)
         cls.result=core.solve(config,terrain,site)
         cls.result.update(source="TEST synthetic terrain",

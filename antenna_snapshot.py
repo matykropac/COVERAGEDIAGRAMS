@@ -107,6 +107,8 @@ def unpack(meta, arrays):
               if f.name not in ("name", "angles_deg", "gains_db",
                                 "azimuths_deg", "gain_grid_db")
               and f.name in meta}
+    # Archives predating an explicit mode used the discrete scan scenario.
+    kwargs.setdefault('scan_mode', 'TRACKING')
     pattern = core.ParScanPattern(
         str(meta["name"]), data["angles"], data["gains"],
         data["azimuths"], data["grid"], **kwargs)

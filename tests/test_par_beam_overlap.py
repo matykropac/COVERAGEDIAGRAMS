@@ -13,7 +13,7 @@ class OverlappingBeamTests(unittest.TestCase):
     def test_neighbouring_az_beam_can_win_over_nearest(self):
         # Deliberately offset response: nearest-command-only evaluation
         # incorrectly rejects an echo available from the adjacent command.
-        p = dataclasses.replace(self.pattern, az_beam_step_deg=0.3,
+        p = dataclasses.replace(self.pattern, scan_mode="TRACKING", az_beam_step_deg=0.3,
                                 steering_loss_db_per_deg=0.0)
         p._sample_3d_gain = lambda elevation, offset: np.where(
             np.abs(np.asarray(offset) + 0.16) < 0.025, 0., -80.)
@@ -23,7 +23,7 @@ class OverlappingBeamTests(unittest.TestCase):
         self.assertGreater(float(az_factor[0]), 0.9)
 
     def test_az_boundary_has_no_nearest_beam_discontinuity(self):
-        p = dataclasses.replace(self.pattern, az_beam_step_deg=0.3,
+        p = dataclasses.replace(self.pattern, scan_mode="TRACKING", az_beam_step_deg=0.3,
                                 steering_loss_db_per_deg=0.0)
         p._sample_3d_gain = lambda elevation, offset: (
             -12. * (np.asarray(offset) / 0.4) ** 2)

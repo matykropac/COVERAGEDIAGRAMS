@@ -1,5 +1,9 @@
 # PAR-NG · AESA Scan and Coverage Engine
 
+> Historical baseline from 10 November 2026. The FAST LUT and default scan model
+> described below were superseded on 16 December 2026. See
+> [current PAR validation and compatibility notes](PAR_COVERAGE_VALIDATION.md).
+
 ## Release scope (2026-11-10)
 
 The PAR-NG application computes *preliminary* electronic scan envelopes with

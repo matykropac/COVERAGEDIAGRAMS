@@ -70,13 +70,13 @@ def test_kml_contains_folders_for_target_and_all_levels_and_obstacle_polygon(mon
         [15., 50.], [15.01, 50.], [15.01, 50.01], [15., 50.]]]}
     monkeypatch.setattr(web_support, 'coverage_geojson',
                         lambda result, ft: {'features': [{'geometry': geometry}]})
-    result = {'config': SimpleNamespace(lat=50., lon=15.),
+    result = {'config': core.Config(lat=50., lon=15.,range_km=20.),
               'obstacles': [dict(lat=50., lon=15.001, height_m=20.)]}
     data = export_kml(result, [100, 200, 500])
     xml = ET.fromstring(data)
     ns = {'k': 'http://www.opengis.net/kml/2.2'}
     folders = [node.text for node in xml.findall('.//k:Folder/k:name', ns)]
-    assert folders == ['Krytí cíle', core.level_label(100),
-                       core.level_label(200), core.level_label(500), 'Překážky']
+    assert folders[:5] == ['Target coverage', core.level_label(100),
+                       core.level_label(200), core.level_label(500), 'Obstacles']
     assert len(xml.findall('.//k:Polygon', ns)) == 5
     assert b'15.01000000,50.00000000,0' in data

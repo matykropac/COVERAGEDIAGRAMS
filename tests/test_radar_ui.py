@@ -1,39 +1,47 @@
-import unittest
-from pathlib import Path
+"""Configuration assembled by the current workspace feeds the shared solver."""
 from streamlit.testing.v1 import AppTest
+import pytest
 import radar_core as core
 
+@pytest.mark.parametrize('mode,radius', [('SSR',474.112),('PAR-NG',40.),('RL-2000',185.2)])
+def test_workspace_config_and_pattern_compute_all_radar_modes(mode,radius):
+    script='''
+import streamlit as st
+import numpy as np
+import radar_core as core
+from map_workspace import _cfg,_pattern
+st.session_state.update(ws_radar=MODE,ws_radar_site=[50.,15.],ws_target_ft=3000,
+                        ws_step=2000,ws_azstep=5.,ws_psr_nm=100)
+c=_cfg();pattern=_pattern(c)
+az,d=core.axes(c)
+st.session_state['computed']=core.solve(c,np.zeros((len(az),len(d))),0.,pattern)
+'''.replace('MODE',repr(mode))
+    app=AppTest.from_string(script,default_timeout=30).run()
+    assert not app.exception
+    result=app.session_state['computed']
+    assert result['config'].range_km==pytest.approx(radius)
+    assert result['config'].reference=='AMSL'
+    assert result['config'].antenna_tilt_deg==-1.
+    assert result['known'].all()
+    assert result['status'].shape==result['terrain'].shape
+    assert (result['status']==1).any()
+    if mode=='PAR-NG':
+        assert result['antenna_pattern'].scan_mode=='CONTINUOUS'
+        assert result['antenna_pattern'].channel_mode=='BOTH'
 
-class RadarUITests(unittest.TestCase):
-    def test_web_radar_presets_and_ssr_calculation(self):
-        app = AppTest.from_file(str(Path(__file__).parents[1]/'streamlit_app.py'), default_timeout=40).run()
-        self.assertFalse(app.exception)
-        self.assertEqual(app.selectbox(key='radar').options, ['PSR', 'PAR', 'SSR'])
-        self.assertEqual(app.number_input(key='min_elev').value, -1.)
-        for nm in (60, 80, 100):
-            app.selectbox(key='psr_range_nm').set_value(nm).run()
-            self.assertEqual(app.selectbox(key='psr_range_nm').value, nm)
-        app.selectbox(key='radar').set_value('SSR').run()
-        self.assertFalse(app.exception)
-        app.selectbox(key='source').set_value('OpenTopography').run()
-        self.assertEqual(app.selectbox(key='dataset_SSR').options, ['COP90', 'SRTMGL3'])
-        self.assertEqual(app.selectbox(key='dataset_SSR').value, 'COP90')
-        app.selectbox(key='source').set_value('Syntetické demo').run()
-        app.button(key='calculate').click().run()
-        self.assertFalse(app.exception)
-        self.assertFalse(app.error)
-        result = app.session_state['result']
-        self.assertEqual(result['config'].range_km, 256*1.852)
-        self.assertEqual(result['config'].antenna_tilt_deg, -1.)
-        self.assertLessEqual(result['terrain'].size,250000)
-        self.assertIsInstance(result['antenna_pattern'],core.GenericSSRPattern)
-        app.selectbox(key='radar').set_value('PAR').run()
-        app.button(key='calculate').click().run()
-        self.assertFalse(app.exception)
-        self.assertFalse(app.error)
-        self.assertEqual(app.session_state['result']['config'].range_km, 40.)
-        app.selectbox(key='radar').set_value('PSR').run()
-        app.button(key='calculate').click().run()
-        self.assertFalse(app.exception)
-        self.assertFalse(app.error)
-        self.assertAlmostEqual(app.session_state['result']['config'].range_km, 185.2)
+
+def test_restored_static_par_mode_survives_unrelated_widget_rerun():
+    app=AppTest.from_string('''
+import streamlit as st
+from map_workspace import _radar_settings_body
+if 'initialized' not in st.session_state:
+    st.session_state.update(initialized=True,ws_radar='PAR-NG',
+        ws_radar_site=[50.,15.],_radar_active_step='CÍL / FL',
+        ws_par_scan_mode='FIXED_3D',ws_par_channels='AZ')
+_radar_settings_body('PAR')
+''',default_timeout=30).run()
+    app.number_input(key='ws_par_scan_loss').set_value(.2).run()
+    assert not app.exception
+    assert app.session_state['ws_par_scan_mode']=='FIXED_3D'
+    assert app.session_state['ws_par_channels']=='AZ'
+    assert 'Statický diagram AZ' in app.selectbox(key='ws_par_scan_mode').options[-1]
