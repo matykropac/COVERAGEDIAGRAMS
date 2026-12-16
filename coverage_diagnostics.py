@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 from pyproj import Geod
 import radar_core as core
-from obstacles import arc_parameters, intersection
+from obstacles import arc_parameters, intersection, polygon_footprint, polygon_ray_entry
 
 GEOD = Geod(ellps="WGS84")
 
@@ -37,6 +37,11 @@ def obstacle_intersections(result, index):
             if not 0 <= fraction <= 1:
                 continue
             distance = r1 + (r2-r1) * fraction - 5.0
+        elif item.get('kind') == 'polygon':
+            footprint, _ = polygon_footprint(item, c.lat, c.lon)
+            distance = polygon_ray_entry(footprint, bearing, distances[-1])
+            if distance is None:
+                continue
         else:
             az, _, radius = GEOD.inv(c.lon, c.lat, float(item["lon"]), float(item["lat"]))
             east = radius * np.sin(np.deg2rad(az))
@@ -46,7 +51,7 @@ def obstacle_intersections(result, index):
                 continue
             distance = contact[0]
         distance = max(0.01, float(distance))
-        if distance > distances[-1]:
+        if distance >= distances[-1]:
             continue
         # Obstacle base: interpolation of the same sampled DEM, not a surveyed height.
         base = float(np.interp(distance, distances[finite], terrain[finite]))

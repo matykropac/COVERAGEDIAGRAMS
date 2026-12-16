@@ -21,6 +21,7 @@ for package in ['numpy', 'pandas', 'PIL', 'webview']:
 
 # Streamlit has dynamic imports from the script not visible to the analyzer.
 hiddenimports.extend([
+    'par_approach', 'par_inspector', 'par_approach_ui', 'par_approach_export', 'calculation_provenance',
     'viewer_studio_extensions', 'viewer_analysis_studio', 'viewer_coverage_analysis', 'viewer_vector_composer', 'coverage_viewer', 'viewer_bridge', 'viewer_export', 'viewer_workspace_file', 'workspace_theme', 'antenna_workspace_preview', 'par_scan_engine', 'par_diagnostics_export', 'map_workspace', 'radar_core', 'web_support', 'ssr_custom', 'obstacles', 'obstacle_ui',
     'project_file', 'project_widgets', 'live_simulation', 'radar_window',
     'wind_turbines', 'wind_offline', 'site_picker', 'standalone_radar',

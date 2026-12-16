@@ -1416,9 +1416,12 @@ def export_gpkg_raster(path, result, levels_ft=None, progress=lambda *args: None
 
 
 def calculation_metadata(result):
+    from calculation_provenance import calculation_provenance, obstacle_inputs
     c = result['config']
     pattern = result.get('antenna_pattern')
     return dict(config=asdict(c), source=result.get('source', 'unknown'),
+        provenance=calculation_provenance(result),
+        obstacles=obstacle_inputs(result),
         completed_at=result.get('completed_at'), duration_s=result.get('duration_s'),
         shape=list(result['terrain'].shape), samples=int(result['terrain'].size),
         known_samples=int(np.count_nonzero(result['known'])),
