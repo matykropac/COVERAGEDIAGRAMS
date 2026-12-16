@@ -2,6 +2,7 @@
 import json
 import hashlib
 import streamlit as st
+import radar_core as core
 from par_approach import analyze_approach,validate_settings
 from par_inspector import inspect_point,STATE_LABELS
 
@@ -35,9 +36,22 @@ def _runway_signature(runway):
     return hashlib.sha256(json.dumps(runway,sort_keys=True).encode()).hexdigest()
 
 
+def _pattern_error(result):
+    pattern=result.get('antenna_pattern')
+    if not core.is_par_pattern(pattern):
+        return 'Uložený výsledek nemá kompatibilní anténní model PAR-NG.'
+    try:
+        pattern.validate_model()
+    except (ValueError,TypeError,AttributeError) as exc:
+        return 'Uložený model PAR nelze použít: '+str(exc)
+    return None
+
+
 def map_payload(state,result,*,stale=False):
     out={'approach':None,'inspection':None}
     if stale or result is None or result['config'].radar_mode!='PAR-NG' or state.get('ws_section','PŘIBLÍŽENÍ')!='PŘIBLÍŽENÍ':
+        return out
+    if _pattern_error(result):
         return out
     if state.get('ap_mode','Koridor RWY')=='Bod v mapě':
         point=state.get('ws_par_inspection')
@@ -66,6 +80,10 @@ def render_controls(result,*,stale=False):
     state=st.session_state
     if result is None or result['config'].radar_mode!='PAR-NG':
         st.info('Nejdřív vypočítej PAR-NG nebo otevři jeho CDPROJ.')
+        return
+    problem=_pattern_error(result)
+    if problem:
+        st.warning(problem+' Otevři platný CDPROJ nebo v sekci RADAR přepočítej krytí z uloženého terénu.')
         return
     if stale:
         st.warning('Nastavení radaru nebo překážek se změnilo. Nejprve přepočítej krytí.')

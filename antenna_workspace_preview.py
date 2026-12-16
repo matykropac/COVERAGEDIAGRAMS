@@ -78,7 +78,7 @@ def par_3d_figure(pattern, *, near_field=False):
     Downsample for browser responsiveness, retain original full-resolution data
     in the engine. 0 dB is global pattern peak, not absolute dBi.
     """
-    if not isinstance(pattern,core.ParScanPattern):
+    if not core.is_par_pattern(pattern):
         raise TypeError("3D PAR diagram requires ParScanPattern.")
     az=np.asarray(pattern.azimuths_deg)
     el=np.asarray(pattern.angles_deg)
@@ -117,7 +117,7 @@ def par_3d_figure(pattern, *, near_field=False):
 
 def par_pattern_info(pattern):
     """Provenance from actual imported source, with units never conflated."""
-    if not isinstance(pattern,core.ParScanPattern):
+    if not core.is_par_pattern(pattern):
         raise TypeError("Requires PAR 3D pattern.")
     return {
         "file":pattern.name,
@@ -139,7 +139,7 @@ def par_scanned_coverage_figure(pattern, *, reference_range_km=40.0):
     directional gain and optional steering loss. Channel combination matches
     the solver's independent range factors; terrain/propagation losses are absent.
     """
-    if not isinstance(pattern,core.ParScanPattern):
+    if not core.is_par_pattern(pattern):
         raise TypeError("PAR scanning preview requires ParScanPattern.")
     az=np.linspace(-15.,15.,151)
     el=np.linspace(-1.,14.,101)

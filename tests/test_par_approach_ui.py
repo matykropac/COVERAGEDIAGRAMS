@@ -1,4 +1,5 @@
 import json
+import pytest
 from streamlit.testing.v1 import AppTest
 from test_par_approach import result_fixture,runway_fixture
 
@@ -119,3 +120,23 @@ def test_threshold_survives_switching_to_point_mode_and_back():
     app.radio(key='ap_mode').set_value('Koridor RWY').run()
     assert not app.exception
     assert app.number_input(key='ap_threshold').value==123.
+
+
+@pytest.mark.parametrize('bad_pattern',[None,'ssr','invalid_par'])
+def test_unusable_pattern_shows_recovery_message_without_crashing(bad_pattern):
+    from dataclasses import replace
+    import radar_core as core
+    from par_approach_ui import map_payload
+    r=result_fixture()
+    if bad_pattern=='ssr':
+        r['antenna_pattern']=core.generic_ssr_pattern()
+    elif bad_pattern=='invalid_par':
+        r['antenna_pattern']=replace(r['antenna_pattern'],scan_mode='INVALID')
+    else:
+        r['antenna_pattern']=None
+    app=app_for_controls(r)
+    assert not app.exception
+    assert app.warning
+    assert all(b.key!='ap_compute' for b in app.button)
+    assert map_payload({'ap_mode':'Bod v mapě',
+        'ws_par_inspection':{'result':r,'record':{'state':'covered'}}},r)['inspection'] is None
