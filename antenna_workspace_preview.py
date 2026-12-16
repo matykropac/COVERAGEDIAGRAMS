@@ -135,9 +135,9 @@ def par_pattern_info(pattern):
 def par_scanned_coverage_figure(pattern, *, reference_range_km=40.0):
     """Operational scan-envelope visualization, NOT the raw static gain grid.
 
-    Every pixel uses a nearest commanded AZ/EL steering position, directional
-    gain and optional steering loss; the channel combination matches the
-    solver's independent range-factor logic.
+    Every pixel uses the selected ideal continuous or discrete scan model,
+    directional gain and optional steering loss. Channel combination matches
+    the solver's independent range factors; terrain/propagation losses are absent.
     """
     if not isinstance(pattern,core.ParScanPattern):
         raise TypeError("PAR scanning preview requires ParScanPattern.")

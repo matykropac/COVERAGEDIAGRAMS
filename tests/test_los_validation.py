@@ -74,20 +74,14 @@ class IndependentLOSValidationTests(unittest.TestCase):
         self.assertEqual(check["status"],"OBSTACLES_NOT_CHECKED")
         self.assertTrue(check["obstacles_excluded"])
 
-    def test_ui_integration_and_independent_algorithm(self):
-        from pathlib import Path
-        source=(Path(__file__).resolve().parents[1]/
-                "map_workspace.py").read_text(encoding="utf-8")
-        javascript=(Path(__file__).resolve().parents[1]/
-                    "assets/persistent_leaflet.js").read_text(encoding="utf-8")
-        validation=(Path(__file__).resolve().parents[1]/
-                    "los_validation.py").read_text(encoding="utf-8")
-        self.assertIn('("VALIDACE","✓","TEST"',source)
-        self.assertIn('def _render_los_validation(',source)
-        self.assertIn('type:"validate_los"',javascript)
-        self.assertIn('def spherical_chord_clearance(',validation)
-        self.assertNotIn("height_at_angle(",validation)
-        self.assertNotIn("np.maximum.accumulate(",validation)
+    def test_validator_does_not_call_main_solver_geometry(self):
+        from unittest.mock import patch
+        d=np.array([1000.,2000.,3000.])
+        with patch.object(core,'height_at_angle',side_effect=AssertionError('shared solver')), \
+             patch.object(core,'apparent_angle',side_effect=AssertionError('shared solver')):
+            ray,clearance=spherical_chord_clearance(d,np.zeros(3),100.,200.,4/3)
+        self.assertAlmostEqual(ray[-1],200.,places=4)
+        self.assertTrue(np.all(clearance>0))
 
 
 if __name__=="__main__":

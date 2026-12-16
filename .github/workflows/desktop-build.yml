@@ -10,17 +10,38 @@ on:
       - 'desktop_smoke.py'
       - 'coverage_report.py'
       - 'radar_core.py'
+      - 'par_scan_engine.py'
+      - 'antenna_snapshot.py'
+      - 'persistent_leaflet.py'
       - 'map_workspace.py'
       - 'web_support.py'
       - 'streamlit_app.py'
       - 'requirements.txt'
+      - 'requirements-dev.txt'
       - 'requirements-desktop.txt'
       - '.github/workflows/desktop-build.yml'
     tags:
       - 'desktop-v*'
 
 jobs:
+  validate:
+    name: Validate before packaging
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests/
+      - run: node --input-type=module --check < assets/persistent_leaflet.js
+
   desktop:
+    needs: validate
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false

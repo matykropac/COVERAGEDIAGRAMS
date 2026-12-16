@@ -5,11 +5,11 @@ import radar_core as core
 
 
 class StandardAltitudeCatalogTests(unittest.TestCase):
-    def test_single_set_for_all_radars(self):
+    def test_par_catalog_rejects_nonstandard_altitudes(self):
         expected=tuple(range(100,9001,100))
         self.assertEqual(len(expected),90)
         self.assertEqual(core.STANDARD_LEVELS_FT,expected)
-        for mode in ("PAR","PAR-NG","RL-2000","SSR"):
+        for mode in ("PAR-NG",):
             self.assertEqual(core.flight_levels_for(mode),expected)
             for height in expected:
                 self.assertTrue(core.valid_flight_level(mode,height))

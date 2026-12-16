@@ -480,14 +480,14 @@ def _par_pattern_metadata(pattern):
 def _par_model_metadata():
     """Settings are stored alongside the project without changing the polar DEM config."""
     return {
-        "scan_mode":st.session_state.get("ws_par_scan_mode","TRACKING"),
+        "scan_mode":st.session_state.get("ws_par_scan_mode","CONTINUOUS"),
         "steering_loss_db_per_deg":float(st.session_state.get("ws_par_scan_loss",0.0)),
         "detection_model":st.session_state.get("ws_par_detection","RELATIVE"),
         "reference_snr_db":float(st.session_state.get("ws_par_snr",16.0)),
         "pd":float(st.session_state.get("ws_par_pd",0.8)),
         "pfa":float(st.session_state.get("ws_par_pfa",1e-6)),
         "pulses":int(st.session_state.get("ws_par_pulses",1)),
-        "channel_mode":"BOTH",
+        "channel_mode":st.session_state.get("ws_par_channels","BOTH"),
         "az_beam_step_deg":float(st.session_state.get("ws_par_az_beam_step",0.3)),
         "el_beam_step_deg":float(st.session_state.get("ws_par_el_beam_step",0.2)),
         "coverage_mode":st.session_state.get("ws_par_quality","FAST"),
@@ -498,12 +498,15 @@ def _par_model_metadata():
     }
 
 
-def _restore_par_model_metadata(meta):
-    values=(meta.get("source_ui") or {}).get("par_model")
+def _restore_par_model_metadata(meta, stored_pattern=None):
+    # The actual saved calculation wins over optional/stale UI metadata.
+    values=(_par_pattern_metadata(stored_pattern) if stored_pattern is not None
+            else (meta.get("source_ui") or {}).get("par_model"))
     if values is None:
         values={}
     if not isinstance(values,dict):
         raise ValueError("Neplatný model PAR v projektu.")
+    values=dict(values)
     allowed={
         "scan_mode":"ws_par_scan_mode",
         "steering_loss_db_per_deg":"ws_par_scan_loss",
@@ -527,6 +530,8 @@ def _restore_par_model_metadata(meta):
     # Old CDPROJ archives specified one supplied grid. Restore AZ choice,
     # never invent BOTH; the updated scan solver may still change recalculated
     # results, so legacy outputs must be compared before customer use.
+    if "scan_mode" not in values:
+        values["scan_mode"]="TRACKING"  # preserve legacy project assumptions
     if "channel_mode" not in values:
         values["channel_mode"]="AZ"
     pattern=dataclasses.replace(core.builtin_par_pattern(),**values)
@@ -538,10 +543,13 @@ def _restore_par_model_metadata(meta):
     st.session_state["ws_par_level_reference"]="AMSL"
 
 
-def _pattern(config):
+def _pattern(config, *, preserve_saved=True):
     if config.radar_mode == "PAR-NG":
         import dataclasses
-        pattern=dataclasses.replace(core.builtin_par_pattern(),**_par_model_metadata())
+        saved=((st.session_state.get("result") or {}).get("antenna_pattern")
+               if preserve_saved else None)
+        base=saved if isinstance(saved,core.ParScanPattern) else core.builtin_par_pattern()
+        pattern=dataclasses.replace(base,**_par_model_metadata())
         pattern.validate_model()
         return pattern
     if config.radar_mode == "SSR":
@@ -594,9 +602,16 @@ def _open_cdproj(data):
     if airport_data.get("airport_icao") and airport_data.get("airport_runways"):
         validate_saved_geometry(airport_data["airport_icao"],airport_data["airport_runways"])
     validate_saved_airspaces(airport_data.get("airspaces",[]))
-    _restore_par_model_metadata(meta)
     cfg=result["config"]
-    fresh=core.solve(cfg,result["terrain"],result["site_height"],_pattern(cfg))
+    stored_pattern=result.get("antenna_pattern")
+    if cfg.radar_mode=="PAR-NG" or airport_data.get("par_model"):
+        _restore_par_model_metadata(meta,stored_pattern
+            if isinstance(stored_pattern,core.ParScanPattern) else None)
+    else:
+        _restore_par_model_metadata({},core.builtin_par_pattern())
+    fresh=core.solve(cfg,result["terrain"],result["site_height"],
+                     stored_pattern if stored_pattern is not None else
+                     _pattern(cfg,preserve_saved=False))
     apply_obstacles(fresh,meta.get("obstacles",[]))
     fresh.update(source=result.get("source","PROJECT"),
                  completed_at=result.get("completed_at",""),
@@ -1030,24 +1045,29 @@ def _radar_settings_body(ui_mode):
             st.number_input("Tilt antény [°]",-15.,15.,-1.,on_change=_remember_radar_form,key="ws_tilt")
         if mode=="PAR-NG":
             st.markdown("**VÝPOČETNÍ ANTÉNY PAR-NG**")
-            st.caption("JEDEN VÝPOČET KRYTÍ · PAR-NG. Interně se ověří "
-                       "dostupnost obou fyzických antén; výsledkem je jediná "
-                       "společná maska krytí. Žádné samostatné AZ/EL výstupy.")
+            channel=st.session_state.get("ws_par_channels","BOTH")
+            st.caption("JEDEN VÝPOČET KRYTÍ · PAR-NG · " +
+                       ("Průnik dostupnosti AZ a EL." if channel=="BOTH"
+                        else f"Uložený projekt používá samostatný kanál {channel}."))
             az_step_col,el_step_col=st.columns(2,gap="small")
             with az_step_col:
                 st.number_input("Krok poloh AZ svazku [°]",min_value=.05,
                     max_value=.9,value=.3,step=.05,format="%.2f",
+                    disabled=st.session_state.get("ws_par_scan_mode","CONTINUOUS")!="TRACKING",
                     on_change=_remember_radar_form,key="ws_par_az_beam_step",
                     help="Simulační krok elektronicky povelovaných směrů; "
                          "skutečný režim sekvence Y8600 zatím není doložen.")
             with el_step_col:
                 st.number_input("Krok poloh EL svazku [°]",min_value=.05,
                     max_value=.65,value=.2,step=.05,format="%.2f",
+                    disabled=st.session_state.get("ws_par_scan_mode","CONTINUOUS")!="TRACKING",
                     on_change=_remember_radar_form,key="ws_par_el_beam_step",
                     help="Simulační krok v elevaci; nenahrazuje měření skutečné skenovací sekvence.")
-            st.caption("Směry svazků se kvantují do naprogramovaných poloh. "
-                       "V každém výpočetním bodě se vyhodnotí odchylka od "
-                       "nejbližší polohy, úhlový zisk a steering loss.")
+            st.caption("Plynulé sledování je ideální obálka: úzká osa míří na cíl, "
+                       "široký rozměr zachovává dodaný diagram. Nejde o změřený skenovací program.")
+            if st.session_state.get("ws_par_scan_mode","CONTINUOUS")=="TRACKING":
+                st.warning("Krokovaný scénář může vytvářet mezery mezi svazky. "
+                           "Kroky musí odpovídat skutečnému programu; zuby se ve výstupu nezakrývají.")
 
             if mode=="PAR-NG":
                 st.warning("EL anténa používá provizorní úzký "
@@ -1089,11 +1109,10 @@ def _radar_settings_body(ui_mode):
                     st.plotly_chart(fig3d,use_container_width=True,
                         key="ws_radar_par_3d_heatmap",
                         config={"displaylogo":False,"responsive":True})
-                    if diagram_pattern.scan_mode=="TRACKING":
+                    if diagram_pattern.scan_mode in ("CONTINUOUS","TRACKING"):
                         from antenna_workspace_preview import par_scanned_coverage_figure
                         st.markdown("**AESA · SKENOVANÁ DOSAHOVÁ OBÁLKA**")
-                        st.caption("Výpočet napříč všemi povelovanými polohami "
-                                   "svazku, nikoli statický anténní diagram. "
+                        st.caption("Obálka zvoleného plynulého nebo krokovaného skenu. "
                                    "Barva vyjadřuje maximální *modelový* dosah "
                                    "před započtením terénního horizontu.")
                         scanned=par_scanned_coverage_figure(diagram_pattern)
@@ -1209,12 +1228,17 @@ def _radar_settings_body(ui_mode):
             _par_standard_levels_info("radar")
         else:
             st.markdown("**STANDARDNÍ HLADINY · PSR / SSR · AMSL**")
-            st.caption("2 000–66 000 ft · standardní předvolby (včetně FL660), bez vlastních hodnot.")
+            st.caption("Výškové řezy odpovídají katalogu zvoleného radaru, bez vlastních hodnot.")
         if st.session_state.get("ws_radar")=="PAR-NG":
             st.markdown("**PAR-NG · ANTÉNA / DETEKCE**")
-            st.selectbox("Model 3D antény",["TRACKING","FIXED_3D"],
-                         format_func=lambda mode:"AESA beam steering AZ / EL + úhlová ztráta"
-                         if mode=="TRACKING" else "Pouze AZ: statický 3D diagram bez skenování",
+            scan_labels={"CONTINUOUS":"Plynulé sledování · ideální obálka",
+                         "TRACKING":"Krokovaný sken · původní scénář",
+                         "FIXED_3D":"Statický diagram AZ · uložený projekt"}
+            scan_modes=["CONTINUOUS","TRACKING"]
+            if st.session_state.get("ws_par_scan_mode")=="FIXED_3D":
+                scan_modes.append("FIXED_3D")
+            st.selectbox("Model 3D antény",scan_modes,
+                         format_func=scan_labels.get,
                          on_change=_remember_radar_form,key="ws_par_scan_mode")
             st.number_input("Ztráta skenu [dB/°] · orientační",min_value=0.,max_value=5.,
                             value=0.,step=.05,on_change=_remember_radar_form,key="ws_par_scan_loss")
@@ -1230,8 +1254,8 @@ def _radar_settings_body(ui_mode):
                                  default="FAST",on_change=_remember_radar_form,key="ws_par_quality",
                                  width="stretch")
             if st.session_state.get("ws_par_quality","FAST")=="FAST":
-                st.caption("FAST · předpočítaná úhlová LUT, stejný fyzikální "
-                           "model, rychlé opakované hladiny a změny kanálu.")
+                st.caption("FAST · přesné vektorové vyhodnocení bez úhlové LUT; "
+                           "stejný výsledek jako ENGINEERING.")
             else:
                 st.caption("ENGINEERING · přímé vyhodnocení poloh skenu bez LUT. "
                            "Zohledňuje zadané scénářové útlumy na každé "
@@ -1270,9 +1294,9 @@ def _radar_settings_body(ui_mode):
                              index=3,on_change=_remember_radar_form,key="ws_par_pfa",format_func=lambda n:f"{n:.0e}")
                 st.number_input("Počet ne-koherentních pulzů",min_value=1,
                                 max_value=1000,value=1,step=1,on_change=_remember_radar_form,key="ws_par_pulses")
-            if st.session_state.get("ws_par_scan_mode","TRACKING")=="FIXED_3D":
+            if st.session_state.get("ws_par_scan_mode","CONTINUOUS")=="FIXED_3D":
                 st.warning("FIXED_3D umí jen statický dostupný diagram. "
-                           "Pro elektronický sken EL či OBĚ přepni na TRACKING.")
+                           "Uložený statický scénář zůstává zachován.")
             st.caption("Parametry PAR skenu a SNR jsou modelové, nikoliv změřená specifikace.")
     st.divider()
     _remember_radar_form()

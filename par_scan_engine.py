@@ -1,8 +1,7 @@
 """PAR AESA scan acceleration and channel diagnostics.
 
-The antenna scan is independent of DEM sampling. FAST interpolates a bounded,
-precomputed azimuth/elevation lookup table; ENGINEERING evaluates the selected
-scan positions directly. Both paths use the same antenna forward model.
+The antenna scan is independent of DEM sampling. FAST and ENGINEERING both evaluate the exact vectorized angular model.
+No fixed lookup grid can erase or fabricate between-beam coverage.
 
 This is NOT a calibrated radar equation. The AZ source grid has unconfirmed
 antenna attribution; EL gain is an analytic placeholder pending its real grid.
@@ -10,81 +9,18 @@ Atmospheric coefficients are user assumptions; terrain is currently LOS only.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
-from threading import RLock
-
 import numpy as np
-
-_CACHE = OrderedDict()
-_CACHE_LOCK = RLock()
-_MAX_ENTRIES = 8
-_AZ_AXIS = np.linspace(-15., 15., 301, dtype=np.float64)
-_EL_AXIS = np.linspace(-5., 89., 471, dtype=np.float64)
-
-
-def _signature(pattern, tilt_deg):
-    return (
-        pattern.source_sha256, pattern.scan_mode,
-        pattern.channel_mode, pattern.steering_loss_db_per_deg,
-        pattern.detection_model, pattern.reference_snr_db,
-        pattern.pd, pattern.pfa, pattern.pulses,
-        pattern.az_beam_step_deg, pattern.el_beam_step_deg,
-        float(tilt_deg),
-    )
-
-
-def _scan_lut(pattern, tilt_deg):
-    key = _signature(pattern, tilt_deg)
-    with _CACHE_LOCK:
-        cached = _CACHE.get(key)
-        if cached is not None:
-            _CACHE.move_to_end(key)
-            return cached
-    az_grid, el_grid = np.meshgrid(_AZ_AXIS, _EL_AXIS)
-    az_factor, el_factor = pattern.channel_range_factors(
-        np.deg2rad(el_grid), az_grid, tilt_deg)
-    values = (
-        np.asarray(az_factor, dtype=np.float32),
-        np.asarray(el_factor, dtype=np.float32),
-    )
-    for value in values:
-        value.flags.writeable = False
-    with _CACHE_LOCK:
-        _CACHE[key] = values
-        _CACHE.move_to_end(key)
-        while len(_CACHE) > _MAX_ENTRIES:
-            _CACHE.popitem(last=False)
-    return values
-
-
-def _interpolate_grid(grid, elevation_deg, azimuth_deg):
-    el, az = np.broadcast_arrays(np.asarray(elevation_deg, dtype=float),
-                                 np.asarray(azimuth_deg, dtype=float))
-    ei = np.searchsorted(_EL_AXIS, el, side="right")-1
-    ai = np.searchsorted(_AZ_AXIS, az, side="right")-1
-    ei = np.clip(ei, 0, len(_EL_AXIS)-2)
-    ai = np.clip(ai, 0, len(_AZ_AXIS)-2)
-    er = np.clip((el-_EL_AXIS[ei])/(_EL_AXIS[ei+1]-_EL_AXIS[ei]), 0., 1.)
-    ar = np.clip((az-_AZ_AXIS[ai])/(_AZ_AXIS[ai+1]-_AZ_AXIS[ai]), 0., 1.)
-    out = (grid[ei, ai]*(1-er)*(1-ar)
-           + grid[ei+1, ai]*er*(1-ar)
-           + grid[ei, ai+1]*(1-er)*ar
-           + grid[ei+1, ai+1]*er*ar)
-    valid = (np.isfinite(el)&np.isfinite(az)&
-             (el>=_EL_AXIS[0])&(el<=_EL_AXIS[-1])&
-             (az>=_AZ_AXIS[0])&(az<=_AZ_AXIS[-1]))
-    return np.where(valid, out, 1e-12)
 
 
 def channel_factors(pattern, elevation_rad, azimuth_deg, tilt_deg=0.):
-    """Evaluate the same channel response with or without reusable LUT."""
-    if pattern.coverage_mode == "ENGINEERING":
-        return pattern.channel_range_factors(
-            elevation_rad, azimuth_deg, tilt_deg)
-    az, el = _scan_lut(pattern, tilt_deg)
-    degrees = np.rad2deg(elevation_rad)
-    return (_interpolate_grid(az, degrees, azimuth_deg),
-            _interpolate_grid(el, degrees, azimuth_deg))
+    """Exact vectorized evaluation for both saved quality settings.
+
+    The former fixed 0.1 x 0.2 degree LUT aliased discrete beam schedules
+    and interpolated across hard scan limits. Never interpolate RF thresholds
+    on an unrelated angular mesh. CONTINUOUS is inexpensive (1D gain cut);
+    legacy TRACKING evaluates its actual commanded beams directly.
+    """
+    return pattern.channel_range_factors(elevation_rad, azimuth_deg, tilt_deg)
 
 
 def evaluate(pattern, elevation_rad, azimuth_deg, slant_range_m, *,
@@ -144,5 +80,4 @@ def evaluate(pattern, elevation_rad, azimuth_deg, slant_range_m, *,
 
 
 def clear_cache():
-    with _CACHE_LOCK:
-        _CACHE.clear()
+    """Compatibility hook; scan responses no longer use a lossy angular cache."""

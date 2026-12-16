@@ -13,7 +13,7 @@ class ParThreeDimensionalTests(unittest.TestCase):
                              min_elev=-1,max_elev=10,csc_enabled=True)
 
     def test_static_3d_interpolation_tracks_supplied_grid(self):
-        p=dataclasses.replace(self.pattern,scan_mode="FIXED_3D")
+        p=dataclasses.replace(self.pattern,scan_mode="FIXED_3D",channel_mode="AZ")
         el_i=len(p.angles_deg)//2
         az_i=len(p.azimuths_deg)//2
         e=np.radians(p.angles_deg[el_i])

@@ -14,6 +14,7 @@ def test_par_azimuth_sector_width_and_wrap():
 def test_par_low_flight_levels_only():
     par = core.flight_levels_for('PAR-NG')
     assert par[:10] == tuple(range(100, 1100, 100))
-    assert all(x in par for x in core.FLIGHT_LEVELS_LIST)
-    assert core.flight_levels_for('RL-2000') == core.FLIGHT_LEVELS_LIST
+    assert par[-1] == 9000
+    assert not core.valid_flight_level("PAR-NG",10000)
+    assert core.valid_flight_level('RL-2000',42000)
     assert core.flight_levels_for('SSR') == core.FLIGHT_LEVELS_LIST

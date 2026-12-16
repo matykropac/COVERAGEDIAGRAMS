@@ -56,14 +56,19 @@ class DualParCoverageTests(unittest.TestCase):
             dataclasses.replace(self.base,channel_mode="COMBINED").validate_model()
 
     def test_workspace_persistence_and_stale_detection(self):
-        from pathlib import Path
-        src=Path(__file__).resolve().parents[1].joinpath("map_workspace.py").read_text(
-            encoding="utf-8")
-        self.assertNotIn('st.radio("Anténa použitá pro výpočet krytí"',src)
-        self.assertIn('"channel_mode":"ws_par_channels"',src)
-        self.assertIn('"channel_mode":"BOTH"',src)
-        self.assertIn('values["channel_mode"]="AZ"',src)
-        self.assertIn('_par_model_metadata()!=_par_pattern_metadata(',src)
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import map_workspace as ws
+        state={}
+        with patch.object(ws,'st',SimpleNamespace(session_state=state)):
+            self.assertEqual(ws._par_model_metadata()['channel_mode'],'BOTH')
+            ws._restore_par_model_metadata({})
+            self.assertEqual(ws._par_model_metadata()['channel_mode'],'AZ')
+            self.assertEqual(ws._par_model_metadata()['scan_mode'],'TRACKING')
+            restored=dataclasses.replace(self.base,**ws._par_model_metadata())
+            self.assertEqual(ws._par_model_metadata(),ws._par_pattern_metadata(restored))
+            state['ws_par_scan_mode']='CONTINUOUS'
+            self.assertNotEqual(ws._par_model_metadata(),ws._par_pattern_metadata(restored))
 
 
 if __name__=="__main__":

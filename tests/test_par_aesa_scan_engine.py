@@ -60,15 +60,14 @@ class AesaScanEngineTests(unittest.TestCase):
             values["limiting_margin_db"],
             np.minimum(values["az_margin_db"],values["el_margin_db"]))
 
-    def test_cache_reuses_angular_grid_without_recomputing_terrain(self):
-        scan.clear_cache()
-        p=dataclasses.replace(self.source,coverage_mode="FAST")
-        angles=np.deg2rad(np.array([2.,8.]))
-        scan.channel_factors(p,angles,np.array([-1.,1.]))
-        self.assertEqual(len(scan._CACHE),1)
-        cached=next(iter(scan._CACHE.values()))
+    def test_repeat_evaluation_is_deterministic_without_lossy_lut(self):
+        p=dataclasses.replace(self.source,coverage_mode="FAST",scan_mode="TRACKING")
+        angles=np.deg2rad(np.array([2.037,8.071]))
+        first=scan.channel_factors(p,angles,np.array([-1.017,1.027]))
         scan.channel_factors(p,angles,np.array([5.,12.]))
-        self.assertIs(next(iter(scan._CACHE.values())),cached)
+        again=scan.channel_factors(p,angles,np.array([-1.017,1.027]))
+        for a,b in zip(first,again):
+            np.testing.assert_array_equal(a,b)
 
     def test_unknown_quality_and_invalid_losses_rejected(self):
         with self.assertRaises(ValueError):

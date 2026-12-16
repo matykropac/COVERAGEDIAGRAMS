@@ -277,7 +277,7 @@ class ParScanPattern(AntennaPattern):
     gain_grid_db: np.ndarray  # elevation x relative azimuth
     source_peak_db: float
     source_sha256: str
-    scan_mode: str = 'TRACKING'
+    scan_mode: str = 'CONTINUOUS'  # ideal tracking; TRACKING retains legacy stepped scenario
     steering_loss_db_per_deg: float = 0.0
     detection_model: str = 'RELATIVE'
     reference_snr_db: float = 16.0
@@ -287,14 +287,14 @@ class ParScanPattern(AntennaPattern):
     channel_mode: str = 'BOTH'  # AZ / EL / BOTH, independent RF checks
     az_beam_step_deg: float = 0.3  # scenario sampling; NOT Y8600 scan schedule
     el_beam_step_deg: float = 0.2  # scenario sampling; NOT Y8600 scan schedule
-    coverage_mode: str = 'FAST'  # FAST cached LUT / ENGINEERING direct scan
+    coverage_mode: str = 'FAST'  # saved preference; both now evaluate exact angles
     gas_loss_db_per_km: float = 0.0  # 1-way assumed gas attenuation
     rain_loss_db_per_km: float = 0.0  # 1-way assumed rain attenuation
     additional_loss_db: float = 0.0  # 2-way system margin scenario
     sector_edge_loss_db: float = 6.0  # quadratic scenario, 0 dB on axis, 6 dB at ±15°
 
     def validate_model(self):
-        if self.scan_mode not in ('TRACKING', 'FIXED_3D'):
+        if self.scan_mode not in ('CONTINUOUS', 'TRACKING', 'FIXED_3D'):
             raise ValueError('PAR: neznámý režim skenování.')
         if self.channel_mode not in ('AZ', 'EL', 'BOTH'):
             raise ValueError('PAR: neznámý výběr anténního kanálu.')
@@ -339,15 +339,15 @@ class ParScanPattern(AntennaPattern):
     def gain_at(self, elevation_rad, relative_azimuth_deg, tilt_deg=0.0):
         """Interpolate gain in supplied 3D grid or scan its 0-degree cut.
 
-        TRACKING represents ideal beam steering with optional stated loss;
-        FIXED_3D uses the measured unsteered 3D grid. Neither claims that
-        the static pattern includes phased-array steering or dwell effects.
+        CONTINUOUS and TRACKING previews show the boresight vertical cut;
+        channel_range_factors evaluates the actual selected scan scenario.
+        FIXED_3D uses the supplied unsteered 3D grid. Its attribution is unverified.
         """
         self.validate_model()
         elevation_deg = np.rad2deg(np.asarray(elevation_rad,dtype=float)) - tilt_deg
         relative = np.asarray(relative_azimuth_deg,dtype=float)
         elevation_deg, relative = np.broadcast_arrays(elevation_deg,relative)
-        if self.scan_mode == 'TRACKING':
+        if self.scan_mode in ('CONTINUOUS', 'TRACKING'):
             return (np.interp(elevation_deg, self.angles_deg, self.gains_db,
                               left=-200.,right=-200.)
                     - self.steering_loss_db_per_deg*np.abs(relative))
@@ -402,9 +402,11 @@ class ParScanPattern(AntennaPattern):
     def channel_range_factors(self, elevation_rad, relative_azimuth_deg, tilt_deg=0.0):
         """Electrically scanned AZ and EL channels, independent range checks.
 
-        AZ: nearest commanded azimuth beam, then evaluate PROVIDED normalized
-        far-field shape at the target's angular offset from the steered beam.
-        The file is provisionally attributed to AZ, not verified.
+        CONTINUOUS points the narrow axis at the target; its broad-plane
+        elevation response is the supplied boresight cut. This is an ideal
+        scan envelope, NOT a measured operational scan schedule. TRACKING
+        preserves the legacy discrete commanded-position scenario.
+        The source grid is provisionally attributed to AZ, not verified.
 
         EL: nearest commanded elevation beam, with Gaussian narrow-axis shape
         at Y8600's <=0.65° HPBW and broad horizontal shape (not measured).
@@ -427,6 +429,10 @@ class ParScanPattern(AntennaPattern):
             # Only the known grid can be evaluated without steering. The
             # independent EL channel has no measured source grid yet.
             az_gain=self._sample_3d_gain(elevation-tilt_deg,azimuth)
+        elif self.scan_mode == 'CONTINUOUS':
+            az_gain = np.interp(elevation-tilt_deg, self.angles_deg,
+                                self.gains_db, left=-200., right=-200.)
+            az_gain -= self.steering_loss_db_per_deg*np.abs(azimuth)
         else:
             # A target is illuminated by *all* neighboring commanded beams,
             # not only the nearest one. Select the strongest received response
@@ -449,18 +455,19 @@ class ParScanPattern(AntennaPattern):
         # EL electronically steers the narrow elevation beam. Its measured
         # 3D gain array is NOT provided, so an analytic HPBW upper-limit model
         # is shown distinctly as provisional.
-        _,el_command=self._steering_residual(
-            elevation,-1.,14.,self.el_beam_step_deg)
-        el_spacing=15./int(np.ceil(15./self.el_beam_step_deg))
-        el_gain=np.full(elevation.shape,-200.,dtype=float)
-        for offset in (-1,0,1):
-            command=np.clip(el_command+offset*el_spacing,-1.,14.)
-            residual=elevation-command
-            # Evaluate each actual command, then choose its strongest echo.
-            # Never average RF power or fill holes in exported polygons.
-            candidate=-12.*(residual/0.65)**2
-            candidate-=self.steering_loss_db_per_deg*np.abs(command)
-            el_gain=np.maximum(el_gain,candidate)
+        if self.scan_mode == 'CONTINUOUS':
+            el_gain = -self.steering_loss_db_per_deg*np.abs(elevation)
+        else:
+            _,el_command=self._steering_residual(
+                elevation,-1.,14.,self.el_beam_step_deg)
+            el_spacing=15./int(np.ceil(15./self.el_beam_step_deg))
+            el_gain=np.full(elevation.shape,-200.,dtype=float)
+            for offset in (-1,0,1):
+                command=np.clip(el_command+offset*el_spacing,-1.,14.)
+                residual=elevation-command
+                candidate=-12.*(residual/0.65)**2
+                candidate-=self.steering_loss_db_per_deg*np.abs(command)
+                el_gain=np.maximum(el_gain,candidate)
         el_gain=np.where(el_inside&az_inside,el_gain,-200.)
         az_factor=np.power(10.,np.clip(az_gain/20+margin,-12,3))
         el_factor=np.power(10.,np.clip(el_gain/20+margin,-12,3))
@@ -1432,7 +1439,14 @@ def calculation_metadata(result):
              gas_loss_db_per_km=pattern.gas_loss_db_per_km,
              rain_loss_db_per_km=pattern.rain_loss_db_per_km,
              additional_loss_db=pattern.additional_loss_db,
-             dual_channel_assumption='AZ electronically scans a supplied but unverified 3D pattern, EL electronically scans a provisional Gaussian 0.65 deg HPBW pattern; BOTH intersects independent envelopes; scan commands and RF budgets not validated',
+             sector_edge_loss_db=pattern.sector_edge_loss_db,
+             angular_evaluation='exact vectorized; no angular LUT',
+             scan_model_revision=2,
+             scan_assumption=('ideal continuous tracking; narrow axis points at target; beam steps inactive'
+                 if pattern.scan_mode=='CONTINUOUS' else
+                 'legacy discrete nearest and adjacent commanded beams; schedule not validated'
+                 if pattern.scan_mode=='TRACKING' else 'static supplied AZ grid; no steering'),
+             dual_channel_assumption='AZ uses supplied but unverified pattern; EL is provisional Gaussian 0.65 deg HPBW, on-axis in continuous tracking; BOTH intersects independent envelopes; scan commands and RF budgets not validated',
              assumptions='40 km reference calibration, Albersheim is approximate, no measured steering/dwell or target RCS')
             if isinstance(pattern, ParScanPattern) else None),
         azimuth_axis='continuous degrees; modulo 360 gives compass bearing',

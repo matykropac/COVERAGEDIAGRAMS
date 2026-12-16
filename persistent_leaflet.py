@@ -97,13 +97,14 @@ _CSS="""
 """
 # Read the trusted JS module only from the application repository.
 _JS=(_DIR/"assets"/"persistent_leaflet.js").read_text(encoding="utf-8")
-_COMPONENT=st.components.v2.component(
-    name="coverage_persistent_leaflet_v1",html=_HTML,css=_CSS,js=_JS,isolate_styles=False,
-)
 
 def show_persistent_map(payload):
     """Return one-time radar/polygon action; the map itself survives widget reruns."""
-    result=_COMPONENT(
+    # Register with the active runtime, including a restarted server or AppTest.
+    # The stable name/key preserves the browser map across ordinary reruns.
+    component=st.components.v2.component(
+        name="coverage_persistent_leaflet_v1",html=_HTML,css=_CSS,js=_JS,isolate_styles=False)
+    result=component(
         key="coverage_main_leaflet",
         data=payload,
         on_action_change=lambda: None,

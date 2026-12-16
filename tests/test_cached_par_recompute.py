@@ -20,9 +20,9 @@ class CachedParRecomputeTests(unittest.TestCase):
         project = save_project(original, levels=[3000], obstacles=[])
         loaded, metadata = load_project(project)
         np.testing.assert_array_equal(loaded["terrain"], terrain)
-        self.assertIsNone(loaded["antenna_pattern"])
+        self.assertIsInstance(loaded["antenna_pattern"], core.ParScanPattern)
         rebuilt = core.solve(loaded["config"], loaded["terrain"],
-                             loaded["site_height"], core.builtin_par_pattern())
+                             loaded["site_height"], loaded["antenna_pattern"])
         apply_obstacles(rebuilt, metadata["obstacles"])
         np.testing.assert_array_equal(rebuilt["status"], original["status"])
         for level in (300, 3000, 10000):

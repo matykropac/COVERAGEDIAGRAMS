@@ -30,10 +30,17 @@ class FullscreenViewerTests(unittest.TestCase):
         self.assertNotIn("postMessage(",self.html)
         self.assertIn("L.canvas",self.html)
 
-    def test_entrypoint_uses_fullscreen_viewer(self):
-        source=(ROOT/"coverage_viewer.py").read_text(encoding="utf-8")
-        self.assertIn("from viewer_fullscreen import render_fullscreen_viewer",source)
-        self.assertIn('st.query_params.get("viewer3d") != "1"',source)
+    def test_fullscreen_html_contains_imported_layer_payload(self):
+        from viewer_fullscreen import _HTML
+        # The executable route is covered by AppTest; this is a document parser check.
+        from html.parser import HTMLParser
+        class IDs(HTMLParser):
+            def __init__(self):
+                super().__init__();self.ids=set()
+            def handle_starttag(self,tag,attrs):
+                self.ids.update(v for k,v in attrs if k=='id')
+        parser=IDs();parser.feed(_HTML)
+        self.assertTrue({'map','file','layer-list'} <= parser.ids)
 
     def test_embedded_javascript_syntax(self):
         if not shutil.which("node"):

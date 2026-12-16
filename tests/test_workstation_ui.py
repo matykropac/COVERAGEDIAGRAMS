@@ -1,5 +1,6 @@
 """Regression guard for the integrated workstation redesign."""
 import unittest
+from pathlib import Path
 
 from workspace_theme import header, COMMON_CSS
 from viewer_export import render_print
@@ -23,27 +24,19 @@ class WorkstationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_print({},{},"Empty",fmt="svg",dpi=500)
 
-    def test_editor_workstation_navigation_and_radar_fields(self):
-        from pathlib import Path
-        text=Path(__file__).resolve().parents[1].joinpath("map_workspace.py").read_text(
-            encoding="utf-8")
-        for key in ("ws_radar","ws_lat","ws_lon","ws_agl","ws_psr_nm",
-                    "ws_bearing","ws_ssr_diagram","ws_source","ws_dem",
-                    "ws_dataset","ws_step","ws_azstep","ws_k","ws_min",
-                    "ws_max","ws_tilt","ws_par_scan_mode","ws_par_scan_loss",
-                    "ws_par_detection","ws_par_snr","ws_par_pd","ws_par_pfa",
-                    "ws_par_pulses","ws_beam","ws_target","ws_reference","ws_levels"):
-            self.assertIn('key="'+key+'"',text,key)
-        self.assertIn("cd-viewer-rail-link",text)
-        self.assertIn('st.container(key="cd_nav_rail")',text)
-        self.assertIn('f"{symbol}  {label}"',text)
-        self.assertNotIn('cd-rail-label',text)
-        self.assertNotIn('cd-rail-marker\">TOOLS',text)
-        self.assertIn('rail, gutter, panel',text)
-        self.assertIn('antenna_figure',text)
-        self.assertNotIn('st.markdown(header("EDITOR"',text)
-        self.assertIn("ws_export_project_load",text)
-        self.assertNotIn('st.segmented_control("Režim",["DAY","NIGHT"]',text)
+    def test_radar_selection_retains_confirmed_site(self):
+        from streamlit.testing.v1 import AppTest
+        app=AppTest.from_file(str(Path(__file__).parents[1]/'streamlit_app.py'),default_timeout=60).run()
+        app.button(key='cd_rail_RADAR').click().run()
+        app.button(key='ws_radar_button_PSR').click().run()
+        app.text_input(key='ws_sidebar_lat_input').set_value('50.0')
+        app.text_input(key='ws_sidebar_lon_input').set_value('15.0').run()
+        app.button(key='ws_save_site_sidebar').click().run()
+        for mode in ('SSR','PAR','PSR'):
+            app.button(key='ws_radar_button_'+mode).click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state['ws_radar_site'],[50.,15.])
+            self.assertEqual(app.session_state['ws_radar_ui_mode'],mode)
 
     def test_antenna_plot_uses_engine_channels(self):
         import radar_core as core
@@ -71,32 +64,26 @@ class WorkstationTests(unittest.TestCase):
         self.assertNotIn('key="viewer_preset_"',text)
         self.assertIn('[data-baseweb="popover"] [role="option"]',text)
 
-    def test_viewer_2d_3d_modes_are_visible_buttons(self):
-        from pathlib import Path
-        source=Path(__file__).resolve().parents[1].joinpath(
-            "coverage_viewer.py").read_text(encoding="utf-8")
-        self.assertIn('st.container(key="viewer_mode_toolbar")',source)
-        self.assertIn('key="viewer_mode_2d_btn"',source)
-        self.assertIn('key="viewer_mode_3d_btn"',source)
-        self.assertIn('st.session_state["viewer_mode"]="3D TERÉN / HYPSOMETRIE"',source)
-        self.assertIn('mode=st.session_state.get("viewer_mode","2D MAPA")',source)
-        self.assertNotIn('mode=st.segmented_control("Režim"',source)
+    def test_viewer_route_renders_fullscreen_html(self):
+        from streamlit.testing.v1 import AppTest
+        app=AppTest.from_file(str(Path(__file__).parents[1]/'streamlit_app.py'),default_timeout=60)
+        app.query_params['viewer']='1'
+        app.run()
+        self.assertFalse(app.exception)
+        frames=app.get('iframe')
+        self.assertTrue(any('id="map"' in f.proto.srcdoc for f in frames))
 
-    def test_viewer_map_is_cached_and_inspector_compact(self):
-        from pathlib import Path
-        source=Path(__file__).resolve().parents[1].joinpath(
-            "coverage_viewer.py").read_text(encoding="utf-8")
-        self.assertIn('def _get_2d_map(',source)
-        self.assertIn('_viewer_folium_cache',source)
-        self.assertIn('_viewer_upload_cache',source)
-        self.assertIn('_viewer_editor_layer_cache',source)
-        self.assertIn('@st.fragment\\ndef _viewer_export_panel(',source)
-        self.assertIn('def _cached_map_html(',source)
-        self.assertIn('returned_objects=[]',source)
-        self.assertIn('st.container(key="viewer_inspector")',source)
-        self.assertIn('opacity_percent=st.number_input',source)
-        self.assertIn('with st.expander("EXPORT STUDIO',source)
-        self.assertNotIn('folium.LayerControl(',source)
+    def test_unchanged_viewer_map_reuses_serialized_html(self):
+        from unittest.mock import patch
+        import coverage_viewer as viewer
+        import folium
+        from types import SimpleNamespace
+        with patch.object(viewer,'st',SimpleNamespace(session_state={})):
+            m=folium.Map(location=[50,15])
+            first=viewer._cached_map_html(m)
+            self.assertIs(first,viewer._cached_map_html(m))
+            other=folium.Map(location=[51,16])
+            self.assertNotEqual(first,viewer._cached_map_html(other))
 
     def test_viewer_layout_roundtrip(self):
         layers={"FL 030":[{"type":"Feature","properties":{"name":"FL"},
