@@ -3,17 +3,22 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Sequence
+from xml.sax.saxutils import escape
 import math
 import numpy as np
 from PIL import Image
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
+from reportlab.platypus import Paragraph, Table, TableStyle
 import radar_core as core
 from a4_aviation_export import _load_print_tiles
+from radar_frequency_info import (PAR_BAND_MHZ, PSR_RL2000_CARRIERS_MHZ,
+                                  SSR_INTERROGATION_MHZ, SSR_REPLY_MHZ)
 
 PAGE_W, PAGE_H = landscape(A4)
 MARGIN, HEADER_H = 14., 44.
@@ -32,6 +37,97 @@ class CoverageReportOptions:
     basemap: str = "OpenStreetMap"
     dpi: int = 300
     flight_levels_by_mode: dict[str, Sequence[int]] | None = None
+
+
+def _parameter_values(result):
+    """Use each exported result's configuration, never the current UI controls."""
+    c = result["config"]
+    lat = f"{abs(c.lat):.6f}° {'N' if c.lat >= 0 else 'S'}"
+    lon = f"{abs(c.lon):.6f}° {'E' if c.lon >= 0 else 'W'}"
+    if c.radar_mode == "SSR":
+        frequencies = f"{SSR_INTERROGATION_MHZ:g} TX / {SSR_REPLY_MHZ:g} RX"
+    elif c.radar_mode == "PAR-NG":
+        frequencies = f"{PAR_BAND_MHZ[0]}-{PAR_BAND_MHZ[1]} (band)"
+    else:
+        frequencies = " / ".join(map(str, PSR_RL2000_CARRIERS_MHZ))
+    pattern = result.get("antenna_pattern")
+    pattern_name = getattr(pattern, "name", "Analytical cosecant-squared")
+    if not c.csc_enabled:
+        pattern_name = "Disabled (geometric coverage)"
+    elif c.radar_mode == "RL-2000":
+        pattern_name = f"{pattern_name} · {c.beam_mode}"
+    return {
+        "Position · WGS84": f"{lat}\n{lon}",
+        "Site elevation": f"{result['site_height']:g} m AMSL",
+        "Antenna height": f"{c.antenna_agl:g} m AGL",
+        "Antenna tilt": f"{c.antenna_tilt_deg:+g}°",
+        "Configured range": f"{c.range_km/core.NM_TO_KM:g} NM / {c.range_km:g} km",
+        "Elevation limits": f"{c.min_elev:+g}° to {c.max_elev:+g}°",
+        "Radiation pattern": pattern_name,
+        "RF frequencies · MHz*": frequencies,
+        "Refraction factor k": f"{c.k:g}",
+        "Azimuth / sector": (f"{c.bearing_deg:g}° / "
+                             f"{result['az'][0]-c.bearing_deg:+g}° to "
+                             f"{result['az'][-1]-c.bearing_deg:+g}°" if c.radar_mode == "PAR-NG"
+                             else "360°"),
+    }
+
+
+def _parameters_page(c, results, project, number):
+    """One short vector table shared by the PSR/SSR atlas (or a single radar)."""
+    margin, width = 36., PAGE_W-72.
+    c.setFillColor(NAVY)
+    c.setFont("Helvetica-Bold", 24)
+    c.drawString(margin, PAGE_H-55, "RADAR PARAMETERS")
+    c.setFont("Helvetica", 12)
+    title = project
+    while title and stringWidth(title, "Helvetica", 12) > width:
+        title = title[:-1]
+    c.drawString(margin, PAGE_H-78, title)
+
+    values = [_parameter_values(r) for r in results]
+    labels = list(values[0])
+    if not any(r["config"].radar_mode == "PAR-NG" for r in results):
+        labels.remove("Azimuth / sector")
+    body = ParagraphStyle("parameter", fontName="Helvetica", fontSize=12,
+                          leading=16, textColor=NAVY)
+    heading = ParagraphStyle("parameter-heading", parent=body,
+                             fontName="Helvetica-Bold", textColor=colors.white)
+    def cell(text, style=body):
+        text = str(text)
+        if len(text) > 160:
+            text = text[:157]+"..."
+        return Paragraph(escape(text).replace("\n", "<br/>"), style)
+    rows = [[cell("PARAMETER", heading), *[
+        cell(core.RADAR_LABELS.get(r["config"].radar_mode, r["config"].radar_mode), heading)
+        for r in results]]]
+    rows.extend([cell(label), *[cell(v[label]) for v in values]] for label in labels)
+    table = Table(rows, colWidths=[190., *[(width-190.)/len(results)]*len(results)])
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#F0F5F9"), colors.white]),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 12),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("LINEBELOW", (0, 0), (-1, 0), .7, NAVY),
+    ]))
+    _, height = table.wrap(width, PAGE_H)
+    bottom = PAGE_H-105-height
+    table.drawOn(c, margin, bottom)
+    note = Paragraph("* RF frequencies: manufacturer reference values; not site-tuned settings."
+                     "<br/>Geometry and antenna settings are taken from the exported calculation."
+                     " AGL = above ground; AMSL = above mean sea level.",
+                     ParagraphStyle("parameter-note", parent=body, fontSize=10.5,
+                                    leading=14, textColor=MUTED))
+    _, note_height = note.wrap(width, PAGE_H)
+    note.drawOn(c, margin, bottom-14-note_height)
+    c.setFillColor(MUTED)
+    c.setFont("Helvetica", 8)
+    c.drawString(margin, 18, "COVERAGE MAPS")
+    c.drawRightString(PAGE_W-margin, 18, str(number))
+    c.showPage()
 
 
 def report_viewport(result):
@@ -203,7 +299,7 @@ def generate_coverage_report_pdf(result: dict, options: CoverageReportOptions, *
         raise ValueError("Coverage report requires the OpenStreetMap basemap.")
     if options.dpi not in (300, 500):
         raise ValueError("Map resolution must be 300 or 500 DPI.")
-    total, done = sum(len(levels)+1 for _, levels in jobs)+1, 0
+    total, done = sum(len(levels)+1 for _, levels in jobs)+2, 0
     def notify(message):
         if progress:
             progress(done, total, message)
@@ -213,6 +309,10 @@ def generate_coverage_report_pdf(result: dict, options: CoverageReportOptions, *
     buffer = BytesIO()
     pdf = Canvas(buffer, pagesize=landscape(A4), pageCompression=1)
     number = len(intro.pages)+1
+    _parameters_page(pdf, results, project, number)
+    number += 1
+    done += 1
+    notify("Radar parameters ready")
     for r, levels in jobs:
         mode = core.RADAR_LABELS.get(r["config"].radar_mode, r["config"].radar_mode)
         viewport = report_viewport(r)

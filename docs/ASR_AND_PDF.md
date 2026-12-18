@@ -35,6 +35,14 @@ V **EXPORT → DATA / EXPORT → COVERAGE MAPS · PDF** vyber hladiny a vytvoř 
 Coverage Maps, Dataset); původní statický seznam obrázků se nepoužívá.
 Soubor šablony je součástí aplikace, není potřeba znovu nahrávat Word.
 
+Před mapami je **jedna A4 na šířku se stručnou tabulkou parametrů**. U ASR
+jsou PSR a SSR vedle sebe: poloha WGS84, výška stanoviště, výška antény AGL,
+náklon, dosah, elevace, diagram, frekvence a refrakční faktor k. Nastavení se
+bere z exportovaného výsledku, nikoli z dosud nepřepočítaných ovládacích prvků.
+Frekvence jsou označeny jako referenční hodnoty výrobce, ne jako naladění
+konkrétního stanoviště. U samostatného radaru je jediný sloupec; PAR navíc
+uvádí azimut a sektor. Přehled je na straně 4, první mapa na straně 5.
+
 Potom následuje **jedna A4 na šířku pro každou vybranou hladinu**, vzestupně.
 ASR má nezávislý výběr hladin: nejprve PSR, potom SSR, úvod pouze jednou.
 Mapa zabírá přes 80 % stránky. Horní rámeček obsahuje WGS84 souřadnice,

@@ -8,7 +8,7 @@ def render_pdf_export(result, available_levels, default_levels, project_name,
                       *, additional_results=()):
     st.divider()
     st.markdown("#### COVERAGE MAPS · PDF · A4 na šířku")
-    st.caption("Úvod ELDIS · každá FL na vlastní velké mapě OpenStreetMap · "
+    st.caption("Úvod ELDIS · přehled parametrů radarů · každá FL na vlastní velké mapě OpenStreetMap · "
                "jednotná modrá · vektorové krytí a text · podklad 300 DPI.")
     title = st.text_input("Název PDF / projektu", value=project_name, key="ws_report_title")
     if "ws_report_levels" in st.session_state:

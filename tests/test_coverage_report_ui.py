@@ -27,9 +27,9 @@ render_pdf_export(pair['PSR'],core.flight_levels_for('RL-2000'),[1000],
     assert not app.exception and not app.error
     data = app.session_state["ws_report_pdf"]
     reader = PdfReader(BytesIO(data))
-    assert len(reader.pages) == 5
-    assert "FL 010" in reader.pages[3].extract_text()
-    assert "FL 660" in reader.pages[4].extract_text()
+    assert len(reader.pages) == 6
+    assert "FL 010" in reader.pages[4].extract_text()
+    assert "FL 660" in reader.pages[5].extract_text()
     app.run()
     assert app.session_state["ws_report_pdf"] == data
     app.multiselect(key="ws_report_levels").set_value([3000]).run()
