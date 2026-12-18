@@ -14,7 +14,8 @@ WIDTH = round(297 / 25.4 * DPI)
 HEIGHT = round(210 / 25.4 * DPI)
 _PROVIDER_LOCK = RLock()
 
-def _load_print_tiles(config, viewport, provider, progress=None, *, max_zoom=None, max_tiles=512):
+def _load_print_tiles(config, viewport, provider, progress=None, *, max_zoom=None, max_tiles=512,
+                      out_size=None):
     """Disk-backed tile mosaic; warp one channel at a time into print pixels."""
     import tempfile
     from pathlib import Path
@@ -23,9 +24,12 @@ def _load_print_tiles(config, viewport, provider, progress=None, *, max_zoom=Non
     from rasterio.warp import reproject, Resampling
     from rasterio.windows import Window
 
+    width, height = (WIDTH, HEIGHT) if out_size is None else tuple(map(int, out_size))
+    if not (1 <= width <= 6600 and 1 <= height <= 6600):
+        raise ValueError("Invalid print map dimensions.")
     spec = core.BASEMAP_PROVIDERS[provider]
     z, xmin, xmax, ymin, ymax = core.tile_plan(
-        config, viewport, WIDTH, min(spec["max_zoom"], max_zoom) if max_zoom is not None else spec["max_zoom"],
+        config, viewport, width, min(spec["max_zoom"], max_zoom) if max_zoom is not None else spec["max_zoom"],
         max_tiles=max_tiles, prefer_detail=True)
     nx, ny = xmax-xmin+1, ymax-ymin+1
     half = np.pi * 6378137.0
@@ -35,7 +39,7 @@ def _load_print_tiles(config, viewport, provider, progress=None, *, max_zoom=Non
                                 nx*256, ny*256)
     dst_transform = from_bounds(viewport[0]*1000, viewport[2]*1000,
                                 viewport[1]*1000, viewport[3]*1000,
-                                WIDTH, HEIGHT)
+                                width, height)
     if progress:
         progress(f"{provider}: zoom {z}, {nx*ny} tiles")
     with tempfile.TemporaryDirectory(prefix="cd_print_tiles_") as work:
@@ -60,7 +64,7 @@ def _load_print_tiles(config, viewport, provider, progress=None, *, max_zoom=Non
                         done += 1
                         if progress and (done % 8 == 0 or done == nx*ny):
                             progress(f"{provider}: tiles {done}/{nx*ny}")
-            bands = np.zeros((4, HEIGHT, WIDTH), dtype=np.uint8)
+            bands = np.zeros((4, height, width), dtype=np.uint8)
             with rasterio.open(mosaic) as src:
                 for band in range(4):
                     reproject(rasterio.band(src, band+1), bands[band],

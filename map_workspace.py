@@ -444,13 +444,13 @@ def _current_radar_site():
     return lat,lon
 
 
-def _cfg():
+def _cfg(*, asr_channel=None):
     """Read one authoritative site for every solver/map/export call."""
     model = st.session_state.get("ws_radar", "RL-2000")
     psr = st.session_state.get("ws_psr_nm", 100)
     range_km = float(40 if model == "PAR-NG" else core.radar_preset(model, psr))
     site=_current_radar_site()
-    return core.Config(
+    config = core.Config(
         lat=site[0] if site is not None else 0.,
         lon=site[1] if site is not None else 0.,
         antenna_agl=float(st.session_state.get("ws_agl", 20.0)),
@@ -468,6 +468,11 @@ def _cfg():
         reference="AMSL",
         csc_enabled=True,
     )
+
+    if _radar_ui_mode() == "ASR" and (asr_channel or st.session_state.get("ws_asr_channel", "PSR")) == "SSR":
+        from asr import ssr_configuration
+        return ssr_configuration(config, float(st.session_state.get("ws_asr_ssr_agl", 25.)))
+    return config
 
 
 def _par_pattern_metadata(pattern):
@@ -557,10 +562,35 @@ def _pattern(config, *, preserve_saved=True):
         pattern.validate_model()
         return pattern
     if config.radar_mode == "SSR":
-        if st.session_state.get("ws_ssr_diagram", "Generic Gaussian") == "Measured SSR.txt":
+        default = "Measured SSR.txt" if _radar_ui_mode()=="ASR" else "Generic Gaussian"
+        if st.session_state.get("ws_ssr_diagram", default) == "Measured SSR.txt":
             return load_measured_ssr()
         return core.generic_ssr_pattern()
     return core.rl2000_dual_beam_pattern()
+
+
+def _result_stale(result):
+    """Freshness belongs to the entire ASR pair, including its inactive radar."""
+    if result is None:
+        return True
+    signature=obstacle_signature(st.session_state.get("obstacles",[]))
+    if "asr_companion" in result:
+        if _radar_ui_mode()!="ASR":
+            return True
+        from asr import components
+        from dataclasses import asdict
+        from antenna_snapshot import pack
+        pair=components(result)
+        for label,r in pair.items():
+            if (asdict(_cfg(asr_channel=label))!=asdict(r["config"]) or
+                    r.get("obstacles_signature")!=signature):
+                return True
+        stored_measured=pack(pair["SSR"]["antenna_pattern"])[0]["kind"]=="SSR_MEASURED"
+        requested_measured=st.session_state.get("ws_ssr_diagram","Measured SSR.txt")=="Measured SSR.txt"
+        return stored_measured!=requested_measured
+    return (result.get("obstacles_signature")!=signature or _cfg()!=result["config"] or
+            (result["config"].radar_mode=="PAR-NG" and
+             _par_model_metadata()!=_par_pattern_metadata(result.get("antenna_pattern"))))
 
 
 def _config_state_from_project(config):
@@ -615,16 +645,23 @@ def _open_cdproj(data):
             if core.is_par_pattern(stored_pattern) else None)
     else:
         _restore_par_model_metadata({},core.builtin_par_pattern())
-    fresh=core.solve(cfg,result["terrain"],result["site_height"],
-                     stored_pattern if stored_pattern is not None else
-                     _pattern(cfg,preserve_saved=False))
-    apply_obstacles(fresh,meta.get("obstacles",[]))
-    fresh.update(source=result.get("source","PROJECT"),
-                 completed_at=result.get("completed_at",""),
-                 duration_s=result.get("duration_s",0),
-                 obstacles_signature=obstacle_signature(meta.get("obstacles",[])))
+    if "asr_companion" in result:
+        from asr import recompute_pair
+        fresh=recompute_pair(result,meta.get("obstacles",[]))
+    else:
+        fresh=core.solve(cfg,result["terrain"],result["site_height"],
+                         stored_pattern if stored_pattern is not None else
+                         _pattern(cfg,preserve_saved=False))
+        apply_obstacles(fresh,meta.get("obstacles",[]))
+        fresh.update(source=result.get("source","PROJECT"),
+                     completed_at=result.get("completed_at",""),
+                     duration_s=result.get("duration_s",0),
+                     obstacles_signature=obstacle_signature(meta.get("obstacles",[])))
     _config_state_from_project(fresh["config"])
     _restore_airport_metadata(meta)
+    if "asr_companion" in fresh:
+        from asr_ui import restore_settings
+        restore_settings(fresh,st.session_state)
     st.session_state["result"]=fresh
     for key in ("ws_previous_result","ws_before_geometry","ws_snapshot_bytes",
                 "ws_viewer_handoff","ws_coverage_kml_ready","ws_zip_ready"):
@@ -782,8 +819,7 @@ def _on_radar_step_change():
 
 
 def _radar_ui_mode():
-    """ASR is currently a user-interface preset of the PSR model, not an
-    independently validated transmitter / combined PSR-MSSR solver."""
+    """Selected system; ASR orchestrates separate PSR and SSR calculations."""
     name=st.session_state.get("ws_radar_ui_mode")
     if name in ("PSR","SSR","ASR","PAR"):
         return name
@@ -919,9 +955,8 @@ def _radar_settings_body(ui_mode):
     st.caption(f"{ui_mode} · stanoviště / anténa / terén / letové hladiny. "
                "Všechna nastavení se ukládají při změně i po zavření okna.")
     if ui_mode=="ASR":
-        st.info("ASR je v této verzi samostatný profil ovládání využívající "
-                "výpočetní model PSR (RL-2000). Nejde o nezávisle "
-                "kalibrovaný ASR ani kombinovaný PSR/MSSR model.")
+        st.info("ASR = PSR + SSR na společném stanovišti. PSR 60/80/100 NM, "
+                "SSR automaticky 256 NM. Každý radar má vlastní výšku antény a výsledek.")
     st.caption("◉ AUTO-DRAFT · průběžně ukládám nastavení radaru a výšky. "
                "Koncept se obnoví po návratu přes stejný odkaz.")
     _render_frequency_inventory(ui_mode,in_dialog=True)
@@ -1008,8 +1043,12 @@ def _radar_settings_body(ui_mode):
                           "vrátí tě do rozpracovaného konfigurátoru."):
             _begin_radar_site_pick()
             st.rerun()
-        st.number_input("Výška antény [m AGL]",min_value=.1,max_value=5000.,
-                        value=20.,on_change=_remember_radar_form,key="ws_agl")
+        st.number_input("Výška PSR [m AGL]" if ui_mode=="ASR" else "Výška antény [m AGL]",
+                        min_value=.1,max_value=5000.,value=20.,
+                        on_change=_remember_radar_form,key="ws_agl")
+        if ui_mode=="ASR":
+            st.number_input("Výška SSR [m AGL]",min_value=.1,max_value=5000.,value=25.,
+                            on_change=_remember_radar_form,key="ws_asr_ssr_agl")
         st.caption("Změna souřadnic nebo výšky vyžaduje nové vyhodnocení krytí.")
 
     if step=="ANTÉNA":
@@ -1042,8 +1081,11 @@ def _radar_settings_body(ui_mode):
                         st.rerun()
                 st.caption("Osa PAR ±15° je vždy vykreslena v mapě; "
                            "směr nastav číslem nebo kliknutím v mapě.")
-            if mode=="SSR":
+            if mode=="SSR" or ui_mode=="ASR":
+                if ui_mode=="ASR":
+                    st.caption("SSR · pevný dosah 256 NM")
                 st.selectbox("SSR anténa",["Generic Gaussian","Measured SSR.txt"],
+                             index=1 if ui_mode=="ASR" else 0,
                              on_change=_remember_radar_form,key="ws_ssr_diagram")
         with control_b:
             st.number_input("Min. elevace [°]",-5.,88.,-1.,on_change=_remember_radar_form,key="ws_min")
@@ -1093,7 +1135,7 @@ def _radar_settings_body(ui_mode):
                         unsafe_allow_html=True)
             try:
                 from antenna_workspace_preview import antenna_figure
-                diagram_config=_cfg()
+                diagram_config=_cfg(asr_channel="PSR")
                 diagram_pattern=_pattern(diagram_config)
                 diagram,source_name,limitations=antenna_figure(
                     diagram_config,diagram_pattern)
@@ -1166,7 +1208,7 @@ def _radar_settings_body(ui_mode):
                     st.caption("Úzký vertikální svazek; HPBW ≤ "
                                f"{ELEVATION_ANTENNA.beamwidth_limit_deg:.2f}°")
                     st.caption("Horizontální charakteristika: široká.")
-                rows=audit(_cfg())
+                rows=audit(_cfg(asr_channel="PSR"))
                 st.dataframe(rows,hide_index=True,use_container_width=True)
                 if any(not row["aligned"] for row in rows):
                     st.warning("Aktuální geometrie není zcela shodná s "
@@ -1186,6 +1228,10 @@ def _radar_settings_body(ui_mode):
                              type=["tif","tiff","dt0","dt1","dt2","hgt"],key="ws_dem")
         else:
             st.selectbox("DEM dataset",list(core.DATASETS),on_change=_remember_radar_form,key="ws_dataset")
+            if ui_mode=="ASR":
+                from asr import ssr_dataset
+                st.caption("PSR: zvolený DEM. SSR 256 NM: "+ssr_dataset(st.session_state["ws_dataset"])+
+                           " (90 m kvůli limitu velikosti oblasti API). Výška stanoviště je společná z DEM PSR.")
         a,b=st.columns(2,gap="small")
         with a:
             st.select_slider("Radiální krok [m]",
@@ -1199,10 +1245,15 @@ def _radar_settings_body(ui_mode):
                              help="Ultra detail 0,01°; boční rozestup paprsků závisí na vzdálenosti a úhlu.")
         st.number_input("k-factor",.5,3.,4/3,format="%.4f",on_change=_remember_radar_form,key="ws_k")
         try:
-            current=_cfg()
+            current=_cfg(asr_channel="PSR")
             az,d=core.axes(current)
             samples=len(az)*len(d)
             st.metric("VÝPOČETNÍ SÍŤ",f"{samples:,} vzorků")
+            if ui_mode=="ASR":
+                from asr import configurations
+                _,ssr= configurations(current,float(st.session_state.get("ws_asr_ssr_agl",25.)))
+                ssr_az,ssr_d=core.axes(ssr)
+                st.metric("SSR · VÝPOČETNÍ SÍŤ",f"{len(ssr_az)*len(ssr_d):,} vzorků")
             st.caption(f"{len(az):,} azimutů × {len(d):,} vzdáleností · "
                        f"technický limit {core.MAX_GRID_SAMPLES:,} vzorků.")
             if samples>2_000_000:
@@ -1348,10 +1399,12 @@ def _calculate_coverage():
             if _current_radar_site() is None:
                 raise ValueError("Nejdřív vyber typ radaru a potvrď stanoviště "
                                  "kliknutím do mapy nebo ručními souřadnicemi.")
-            c=_cfg()
+            c=_cfg(asr_channel="PSR")
             c.validate()
             # Validate AZ/EL channel availability before expensive DEM download.
             pattern_for_run=_pattern(c)
+            combined = _radar_ui_mode()=="ASR"
+            ssr_pattern_for_run = _pattern(_cfg(asr_channel="SSR")) if combined else None
             if c.radar_mode=="PAR-NG":
                 log("PAR kanály: "+pattern_for_run.channel_mode+
                     " · AZ: importovaný relativní vzor · EL: provizorní Y8600 model")
@@ -1365,50 +1418,66 @@ def _calculate_coverage():
             if samples>2_000_000:
                 log("EXPERT: vysoce detailní síť; skutečné rozlišení výsledku omezuje DEM.")
 
-            source=st.session_state.get("ws_source","OpenTopography")
-            if source=="DEM soubor":
-                phase("Čtu nahraný digitální model terénu")
-                uploaded=st.session_state.get("ws_dem")
-                if uploaded is None:
-                    raise ValueError("Nahraj DEM soubor v nastavení radaru.")
-                with tempfile.TemporaryDirectory(prefix="cd_workspace_") as work:
-                    path=Path(work)/("terrain"+Path(uploaded.name).suffix.lower())
-                    content=uploaded.getvalue()
-                    path.write_bytes(content)
-                    log(f"Soubor: {uploaded.name} · {len(content)/1048576:.1f} MiB")
-                    phase("Vzorkuji DEM podél radarových paprsků")
-                    terrain,ground=core.sample(path,c,report)
-                    provenance="DEM upload · SHA256 "+hashlib.sha256(content).hexdigest()
-            else:
-                phase("Připravuji spojení s OpenTopography")
-                import os
-                api_key=os.environ.get("OPENTOPOGRAPHY_API_KEY","")
-                if not api_key:
-                    try:
-                        api_key=str(st.secrets.get("OPENTOPOGRAPHY_API_KEY",""))
-                    except (FileNotFoundError,KeyError,OSError):
-                        pass
-                if not api_key:
-                    raise ValueError("OpenTopography vyžaduje OPENTOPOGRAPHY_API_KEY ve Streamlit Secrets.")
-                dataset=st.session_state.get("ws_dataset","COP30")
-                log(f"DEM: OpenTopography · {dataset} · vyžádaná oblast kolem radaru")
-                phase("Stahuji digitální model terénu")
-                path=core.download(c,api_key,dataset,report)
-                phase("Vzorkuji terén do radarové mřížky")
-                terrain,ground=core.sample(path,c,report)
-                provenance="OpenTopography · "+dataset
-
-            log(f"Výška stanoviště: {ground:.1f} m AMSL")
-            phase("Počítám radarový horizont a výškové krytí")
-            solve_started=time.perf_counter()
-            result=core.solve(c,terrain,ground,pattern_for_run)
-            log(f"Výpočet krytí dokončen · {time.perf_counter()-solve_started:.1f} s")
+            def load_terrain(sample_config):
+                nonlocal api_key
+                source=st.session_state.get("ws_source","OpenTopography")
+                if source=="DEM soubor":
+                    phase("Čtu nahraný digitální model terénu")
+                    uploaded=st.session_state.get("ws_dem")
+                    if uploaded is None:
+                        raise ValueError("Nahraj DEM soubor v nastavení radaru.")
+                    with tempfile.TemporaryDirectory(prefix="cd_workspace_") as work:
+                        path=Path(work)/("terrain"+Path(uploaded.name).suffix.lower())
+                        content=uploaded.getvalue()
+                        path.write_bytes(content)
+                        log(f"Soubor: {uploaded.name} · {len(content)/1048576:.1f} MiB")
+                        phase("Vzorkuji DEM podél radarových paprsků")
+                        terrain,ground=core.sample(path,sample_config,report)
+                        provenance="DEM upload · SHA256 "+hashlib.sha256(content).hexdigest()
+                else:
+                    phase("Připravuji spojení s OpenTopography")
+                    import os
+                    api_key=os.environ.get("OPENTOPOGRAPHY_API_KEY","")
+                    if not api_key:
+                        try:
+                            api_key=str(st.secrets.get("OPENTOPOGRAPHY_API_KEY",""))
+                        except (FileNotFoundError,KeyError,OSError):
+                            pass
+                    if not api_key:
+                        raise ValueError("OpenTopography vyžaduje OPENTOPOGRAPHY_API_KEY ve Streamlit Secrets.")
+                    dataset=st.session_state.get("ws_dataset","COP30")
+                    if combined and sample_config.radar_mode=="SSR":
+                        from asr import ssr_dataset
+                        dataset=ssr_dataset(dataset)
+                    log(f"DEM: OpenTopography · {dataset} · vyžádaná oblast kolem radaru")
+                    phase("Stahuji digitální model terénu")
+                    path=core.download(sample_config,api_key,dataset,report)
+                    phase("Vzorkuji terén do radarové mřížky")
+                    terrain,ground=core.sample(path,sample_config,report)
+                    provenance="OpenTopography · "+dataset
+                return terrain,ground,provenance
 
             obstacles=st.session_state.get("obstacles",[])
-            phase(f"Započítávám překážky · {len(obstacles)} objektů")
-            apply_obstacles(result,obstacles)
-            result["obstacles_signature"]=obstacle_signature(obstacles)
-            log("Překážky byly promítnuty do výsledné geometrie.")
+            if combined:
+                from asr import calculate_asr
+                result=calculate_asr(c, float(st.session_state.get("ws_asr_ssr_agl",25.)),
+                    load_terrain, psr_pattern=pattern_for_run, ssr_pattern=ssr_pattern_for_run,
+                    obstacles=obstacles, progress=phase)
+                from asr import select_component
+                result=select_component(result,st.session_state.get("ws_asr_channel","PSR"))
+                provenance=result["source"]
+                st.session_state["ws_levels"]=list(core.flight_levels_for(result["config"].radar_mode))
+                st.session_state["_asr_levels_PSR"]=list(core.flight_levels_for("RL-2000"))
+                st.session_state["_asr_levels_SSR"]=list(core.flight_levels_for("SSR"))
+                log("ASR: PSR a SSR dokončeny samostatně, oba výsledky připraveny.")
+            else:
+                terrain,ground,provenance=load_terrain(c)
+                log(f"Výška stanoviště: {ground:.1f} m AMSL")
+                phase("Počítám radarový horizont a výškové krytí")
+                result=core.solve(c,terrain,ground,pattern_for_run)
+                phase(f"Započítávám překážky · {len(obstacles)} objektů")
+                apply_obstacles(result,obstacles)
+                result["obstacles_signature"]=obstacle_signature(obstacles)
 
             phase("Ukládám výsledky a připravuji mapové vrstvy")
             result.update(source=provenance,
@@ -1419,6 +1488,8 @@ def _calculate_coverage():
             st.session_state.pop("ws_before_geometry",None)
             st.session_state.geometry={}
             st.session_state.pop("ws_snapshot_bytes",None)
+            for key in ("ws_coverage_kml_ready", "ws_zip_ready", "ws_report_pdf", "ws_viewer_handoff"):
+                st.session_state.pop(key,None)
             st.session_state["ws_map_revision"]=st.session_state.get("ws_map_revision",0)+1
             st.session_state["ws_result_notice"]="Krytí úspěšně vypočteno."
             st.session_state["ws_next_section"]="MAPA"
@@ -1458,8 +1529,16 @@ def _recalculate_cached_terrain():
         )
     obstacles=[dict(item) for item in st.session_state.get("obstacles",[])]
     # Transactional: previous result remains untouched on any failure.
-    recalculated=core.solve(base,previous["terrain"],previous["site_height"],_pattern(base))
-    apply_obstacles(recalculated,obstacles)
+    if "asr_companion" in previous:
+        from asr import components, recompute_pair
+        pair=components(previous)
+        for label in ("PSR","SSR"):
+            if _cfg(asr_channel=label)!=pair[label]["config"]:
+                raise ValueError("Nastavení ASR se změnilo. Spusť úplný výpočet obou radarů.")
+        recalculated=recompute_pair(previous,obstacles)
+    else:
+        recalculated=core.solve(base,previous["terrain"],previous["site_height"],_pattern(base))
+        apply_obstacles(recalculated,obstacles)
     recalculated.update(
         source=previous.get("source","CACHED DEM"),
         completed_at=datetime.now(timezone.utc).isoformat(),
@@ -1471,6 +1550,7 @@ def _recalculate_cached_terrain():
     st.session_state["result"]=recalculated
     st.session_state["geometry"]={}
     st.session_state.pop("ws_snapshot_bytes",None)
+    st.session_state.pop("ws_coverage_kml_ready",None)
     st.session_state["ws_map_revision"]=st.session_state.get("ws_map_revision",0)+1
     st.session_state["ws_result_notice"]="Překážky přepočteny z uloženého terénu."
     st.session_state["ws_next_section"]="MAPA"
@@ -1951,6 +2031,11 @@ def exports_dialog():
     if result is None:
         st.info("Export je dostupný po výpočtu.")
         return
+    if _result_stale(result):
+        st.warning("Nastavení se změnilo. Export obsahuje poslední dokončený výpočet "
+                   "s jeho uloženými parametry; pro nové nastavení přepočítej oba radary ASR."
+                   if "asr_companion" in result else
+                   "Nastavení se změnilo. Export obsahuje poslední dokončený výpočet.")
     opts=_available_levels(result["config"].radar_mode)
     st.caption("Jeden ZIP · společný výběr hladin · tisk 500 DPI")
     customer_name=st.text_input("Název projektu / zákazníka",value="Radar Coverage Study",
@@ -2040,81 +2125,16 @@ def exports_dialog():
                            file_name="COVERAGEDIAGRAMS_export.zip",mime="application/zip",
                            use_container_width=True)
 
-    # Independent English customer PDF atlas, not part of the ZIP preset.
-    st.divider()
-    st.markdown("#### COVERAGE REPORT · PDF · 500 DPI")
-    st.caption("English ELDIS report with optional authentic COVERAGE MAPS title page, "
-               "terrain model, technical settings and flight-level diagrams.")
-    cover_docx = st.file_uploader(
-        "ELDIS cover template · COVERAGE MAPS.docx (optional)",
-        type=["docx"], key="ws_report_cover_docx",
-        help="Upload the original Word document to reproduce its title page artwork in the PDF.")
-    report_name=st.text_input("Report / project title",
-                              value=customer_name.strip() or "Radar Coverage Study",
-                              key="ws_report_title")
-    report_levels=st.multiselect(
-        "Report flight altitudes [ft AMSL]",opts,
-        default=[x for x in st.session_state.get("ws_levels",[]) if x in opts],
-        format_func=core.level_label,key="ws_report_levels")
-    report_basemap=st.selectbox("Report basemap",
-        ("Satelitní · Esri","Esri · Topographic (legacy)",
-         "OpenStreetMap","OpenStreetMap + OpenAIP"),key="ws_report_basemap")
-    if st.button("GENERATE COVERAGE REPORT · PDF",type="primary",
-                 use_container_width=True,key="ws_report_generate",disabled=not report_levels):
-        try:
-            from coverage_report import CoverageReportOptions, generate_coverage_report_pdf
-            report_options=CoverageReportOptions(
-                project_name=report_name,
-                flight_levels_ft=report_levels,
-                basemap=report_basemap,
-                dpi=500,
-                cover_docx=cover_docx.getvalue() if cover_docx is not None else None)
-            import time
-            started = time.monotonic()
-            bar = st.progress(0, text="Preparing PDF report")
-            details = st.empty()
-            memory_details = st.empty()
-            try:
-                import psutil
-                process = psutil.Process()
-                baseline_rss = process.memory_info().rss
-            except Exception:
-                process = None
-                baseline_rss = 0
-            peak_rss = baseline_rss
-
-            def report_progress(done, total, message):
-                nonlocal peak_rss
-                elapsed = time.monotonic() - started
-                bar.progress(min(1.0, done / total), text=message)
-                eta = f"{elapsed * (total-done) / done:.0f} s" if done else "—"
-                details.caption(f"{done}/{total} · Elapsed: {elapsed:.0f} s · Estimated remaining: {eta} · 500 DPI")
-                if process is not None:
-                    try:
-                        rss = process.memory_info().rss
-                        peak_rss = max(peak_rss, rss)
-                        mib = 1024 ** 2
-                        memory_details.caption(
-                            f"RAM (process RSS): {rss/mib:,.0f} MiB · "
-                            f"Sampled peak: {peak_rss/mib:,.0f} MiB · "
-                            f"Change since start: {(rss-baseline_rss)/mib:+,.0f} MiB")
-                    except Exception:
-                        memory_details.caption("RAM measurement unavailable")
-                else:
-                    memory_details.caption("RAM measurement unavailable")
-            st.session_state.pop("ws_report_pdf", None)
-            st.session_state["ws_report_pdf"]=generate_coverage_report_pdf(
-                result,report_options,progress=report_progress)
-            st.session_state["ws_report_filename"]="Coverage_Report_500dpi.pdf"
-        except Exception as exc:
-            st.session_state.pop("ws_report_pdf",None)
-            st.error(f"Coverage report generation failed: {exc}")
-    if st.session_state.get("ws_report_pdf"):
-        st.download_button("DOWNLOAD COVERAGE REPORT · PDF",
-            data=st.session_state["ws_report_pdf"],
-            file_name=st.session_state.get("ws_report_filename","Coverage_Report.pdf"),
-            mime="application/pdf",use_container_width=True,
-            key="ws_report_download")
+    from coverage_report_ui import render_pdf_export
+    if "asr_companion" in result:
+        from asr import components
+        pair=components(result)
+        render_pdf_export(pair["PSR"], core.flight_levels_for("RL-2000"),
+            st.session_state.get("_asr_levels_PSR",core.flight_levels_for("RL-2000")),
+            customer_name.strip() or "Radar Coverage Study", additional_results=(pair["SSR"],))
+    else:
+        render_pdf_export(result, opts, st.session_state.get("ws_levels", []),
+                          customer_name.strip() or "Radar Coverage Study")
 
 
 def _draw_map_folium(*, export_only=False, export_levels=()):
@@ -2914,6 +2934,8 @@ def render_workspace():
                     st.session_state.get("ws_section","MAPA"),"MAPA")+
                 '</div>',unsafe_allow_html=True)
             section=st.session_state.get("ws_section","MAPA")
+            from asr_ui import render_result_switch
+            render_result_switch()
             if section=="MAPA":
                 st.markdown('<div class="cd-nav-title">MAPOVÉ PODKLADY A VRSTVY</div>',
                             unsafe_allow_html=True)
@@ -3292,10 +3314,7 @@ def render_workspace():
                              use_container_width=True,key="ws_calculate_main"):
                     _calculate_coverage()
                 if result is not None:
-                    stale=(result.get("obstacles_signature")!=obstacle_signature(
-                        st.session_state.get("obstacles",[])) or config!=result["config"] or
-                        (result["config"].radar_mode=="PAR-NG" and
-                         _par_model_metadata()!=_par_pattern_metadata(result.get("antenna_pattern"))))
+                    stale=_result_stale(result)
                     st.caption("Výsledek je potřeba přepočítat." if stale
                                else "Výpočet je aktuální.")
                     if st.button("↻ PŘEPOČÍTAT Z ULOŽENÉHO TERÉNU",
@@ -3418,10 +3437,7 @@ def render_workspace():
             st.caption(f"RADAR · {config.lat:.6f}°, {config.lon:.6f}° · "
                        f"{len(st.session_state.get('obstacles',[]))} překážek")
         else:
-            is_stale=(result.get("obstacles_signature")!=obstacle_signature(
-                st.session_state.get("obstacles",[])) or config!=result["config"] or
-                (result["config"].radar_mode=="PAR-NG" and
-                 _par_model_metadata()!=_par_pattern_metadata(result.get("antenna_pattern"))))
+            is_stale=_result_stale(result)
             if is_stale:
                 st.warning("Nastavení nebo překážky se změnily. "
                            "Zobrazené krytí patří k předchozímu výpočtu.")

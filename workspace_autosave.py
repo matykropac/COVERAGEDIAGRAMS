@@ -31,7 +31,7 @@ MAX_BYTES=65536
 
 RADAR_FIELDS=(
     "ws_radar","ws_lat","ws_lon","ws_radar_site","ws_agl","ws_psr_nm",
-    "ws_bearing","ws_beam","ws_ssr_diagram",
+    "ws_bearing","ws_beam","ws_ssr_diagram","ws_asr_ssr_agl",
     "ws_site_lat_input","ws_site_lon_input","ws_radar_preview_enabled","ws_par_3d_view",
     "ws_min","ws_max","ws_tilt","ws_step","ws_azstep",
     "ws_k","ws_target","ws_target_ft","ws_reference","ws_source","ws_dataset",

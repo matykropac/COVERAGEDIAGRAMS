@@ -24,7 +24,11 @@ def save_project(result, *, levels, obstacles, display=None, source_ui=None):
     if (not isinstance(levels,(tuple,list)) or len(levels)>core.PAR_CUSTOM_MAX_COUNT or
             any(not core.valid_flight_level(result['config'].radar_mode,ft) for ft in levels)):
         raise ValueError('Neplatný výběr výškových hladin pro projekt.')
-    meta = dict(format=FORMAT, version=VERSION, config=asdict(result['config']),
+    companion = result.get('asr_companion')
+    if companion is not None:
+        from asr import validate_pair
+        validate_pair(result)
+    meta = dict(format=FORMAT, version=2 if companion is not None else VERSION, config=asdict(result['config']),
                 levels=list(levels), obstacles=list(obstacles),
                 display=display or {}, source_ui=source_ui or {},
                 source=result.get('source', ''), completed_at=result.get('completed_at', ''),
@@ -40,23 +44,35 @@ def save_project(result, *, levels, obstacles, display=None, source_ui=None):
         data_arrays.update(pattern_arrays)
         np.savez_compressed(arrays, **data_arrays)
         archive.writestr('calculation.npz', arrays.getvalue())
+        if companion is not None:
+            archive.writestr('asr_companion.cdproj', save_project(companion,
+                levels=list(core.flight_levels_for(companion['config'].radar_mode)),
+                obstacles=companion.get('obstacles', [])))
     return buf.getvalue()
 
 
-def load_project(blob, antenna_pattern=None):
+def load_project(blob, antenna_pattern=None, *, _allow_asr=True):
     """Validate archive, restore computed matrices and associated UI metadata."""
     if len(blob) > MAX_ARCHIVE:
         raise ValueError('Projekt přesahuje povolenou velikost 100 MB.')
     try:
         with ZipFile(BytesIO(blob), 'r') as archive:
             names = set(archive.namelist())
-            if names != {'project.json', 'calculation.npz'}:
+            base_names = {'project.json', 'calculation.npz'}
+            if names not in (base_names, base_names | {'asr_companion.cdproj'}):
                 raise ValueError('Projekt obsahuje neočekávané soubory.')
             if sum(item.file_size for item in archive.infolist()) > MAX_UNPACKED:
                 raise ValueError('Rozbalená data projektu jsou příliš velká.')
             meta = json.loads(archive.read('project.json'))
-            if not isinstance(meta, dict) or meta.get('format') != FORMAT or meta.get('version') != VERSION:
+            if not isinstance(meta, dict) or meta.get('format') != FORMAT or meta.get('version') not in (1, 2):
                 raise ValueError('Nepodporovaná verze projektového souboru.')
+            companion_blob = None
+            if meta['version'] == 2:
+                if not _allow_asr or 'asr_companion.cdproj' not in names:
+                    raise ValueError('Neplatný kombinovaný projekt ASR.')
+                companion_blob = archive.read('asr_companion.cdproj')
+            elif names != base_names:
+                raise ValueError('Neočekávaná data druhého radaru.')
             config_data = meta['config']
             if set(config_data) != set(core.Config.__dataclass_fields__):
                 raise ValueError('Nekompatibilní parametry radarového modelu.')
@@ -114,4 +130,8 @@ def load_project(blob, antenna_pattern=None):
                   obstacles_signature=obstacle_signature(obstacles),
                   source=meta.get('source', 'PROJECT'), completed_at=meta.get('completed_at', ''),
                   duration_s=meta.get('duration_s', 0))
+    if companion_blob is not None:
+        from asr import validate_pair
+        result['asr_companion'], _ = load_project(companion_blob, _allow_asr=False)
+        validate_pair(result)
     return result, meta
