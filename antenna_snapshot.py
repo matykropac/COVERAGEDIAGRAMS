@@ -46,7 +46,10 @@ def pack(pattern):
             _PREFIX + "high_angles": _arr(pattern.high.angles_deg),
             _PREFIX + "high_gains": _arr(pattern.high.gains_db),
         }
-    if isinstance(pattern, core.GenericSSRPattern):
+    from ssr_custom import MeasuredSSRPattern
+    if isinstance(pattern, MeasuredSSRPattern):
+        kind = "SSR_MEASURED"
+    elif isinstance(pattern, core.GenericSSRPattern):
         kind = "SSR"
     elif isinstance(pattern, core.AntennaPattern):
         kind = "SINGLE"
@@ -68,6 +71,7 @@ def unpack(meta, arrays):
         "PAR": {"angles", "gains", "azimuths", "grid"},
         "DUAL": {"low_angles", "low_gains", "high_angles", "high_gains"},
         "SSR": {"angles", "gains"},
+        "SSR_MEASURED": {"angles", "gains"},
         "SINGLE": {"angles", "gains"},
     }
     if kind not in required:
@@ -82,10 +86,16 @@ def unpack(meta, arrays):
             raise ValueError("Neplatná úhlová osa anténního diagramu.")
     if kind == "none":
         return None
-    if kind in ("SSR", "SINGLE"):
+    if kind in ("SSR", "SSR_MEASURED", "SINGLE"):
         if data["angles"].shape != data["gains"].shape:
             raise ValueError("Neshoda úhlů a zisků antény.")
         cls = core.GenericSSRPattern if kind == "SSR" else core.AntennaPattern
+        # Older archives stored this known built-in measured cut as generic SSR.
+        # Its saved numeric data remain authoritative; never reload a disk file.
+        if kind == "SSR_MEASURED" or (kind == "SSR" and
+                meta.get("name") == "SSR.txt · measured vertical pattern (relative dB)"):
+            from ssr_custom import MeasuredSSRPattern
+            cls = MeasuredSSRPattern
         return cls(str(meta["name"]), data["angles"], data["gains"])
     if kind == "DUAL":
         for axis in ("low", "high"):

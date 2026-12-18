@@ -1,503 +1,242 @@
-"""Independent English customer PDF atlas for computed COVERAGEDIAGRAMS results.
-
-Does not modify the selectable ZIP presets or recompute radar visibility.
-"""
-from dataclasses import dataclass, asdict
-from datetime import datetime, timezone
+"""ELDIS introduction and vector A4 landscape FL maps; only OSM is raster."""
+from dataclasses import dataclass
 from io import BytesIO
-from zipfile import ZipFile, BadZipFile
-from html import escape
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Sequence
-
-from reportlab.lib import colors
-from reportlab.lib.enums import TA_LEFT
-from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.utils import ImageReader
-from PIL import Image
+import math
 import numpy as np
-from urllib.parse import quote
-
-from aviation_basemap import configured_key, URL as OPENAIP_TILE_URL
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen.canvas import Canvas
-from reportlab.platypus import Paragraph
-
 import radar_core as core
-from customer_delivery import customer_metrics
+from a4_aviation_export import _load_print_tiles
 
-REPORT_BASEMAP_OPTIONS = (
-    "Satelitní · Esri",
-    "Esri · Topographic (legacy)",
-    "OpenStreetMap",
-    "OpenStreetMap + OpenAIP",
-)
-
-NAVY = colors.HexColor("#17354F")
-BLUE = colors.HexColor("#236EAB")
-MUTED = colors.HexColor("#597185")
-PALE = colors.HexColor("#EAF2F8")
-WHITE = colors.white
 PAGE_W, PAGE_H = landscape(A4)
-MARGIN = 43
-
-INTRO = (
-    "The prediction of MSSR coverage in the local environment is a complex task due to "
-    "the terrain, rapidly changing weather conditions, and the presence of mountainous "
-    "areas and coastal effects.",
-    "For initial coverage assessment, we use digital elevation models (DEM), such as "
-    "SRTM data, combined with radar system parameters and engineering-based calculation "
-    "methods. This allows us to model terrain influence, identify shadowing areas, and "
-    "estimate the achievable radar coverage.",
-    "It is important to note that datasets such as SRTM, although standard in the "
-    "industry, have inherent limitations. The data resolution is limited, coverage is "
-    "not fully homogeneous, and some areas may contain inaccuracies. In addition, "
-    "these models do not include local obstacles (e.g. buildings, vegetation) and "
-    "do not fully reflect real propagation conditions over complex terrain.",
-    "Therefore, the presented coverage maps shall be considered as preliminary "
-    "engineering models, representing a conservative and realistic estimation of "
-    "radar performance based on available data.",
-    "Despite these limitations, the performed analysis clearly demonstrates that "
-    "the proposed system can fulfil the coverage requirements defined upon details "
-    "gathered on site survey. The system design, including antenna characteristics, "
-    "transmitted power, and signal processing, is selected to ensure that the required "
-    "coverage is achieved with sufficient margin.",
-    "We can adapt and optimize the system configuration according to the specific "
-    "site conditions identified during the detailed survey phase. The final "
-    "verification of coverage performance will be performed during the later stages "
-    "of the project, including detailed site survey, system tuning, and on-site "
-    "measurements (e.g. during commissioning, FAT and SAT).",
-    "These activities will confirm full compliance with the contractual requirements.",
-)
+MARGIN, HEADER_H = 14., 44.
+MAP_BOX = (MARGIN, 20., PAGE_W-2*MARGIN, PAGE_H-20-MARGIN-HEADER_H-8)
+COVERAGE_COLOR = colors.HexColor("#2378B5")
+NAVY = colors.HexColor("#17354F")
+MUTED = colors.HexColor("#597185")
+INTRO_PATH = Path(__file__).resolve().parent / "assets" / "coverage_report_intro.pdf"
+REPORT_BASEMAP_OPTIONS = ("OpenStreetMap",)
 
 
 @dataclass(frozen=True)
 class CoverageReportOptions:
     project_name: str = "Radar Coverage Study"
     flight_levels_ft: Sequence[int] = ()
-    basemap: str = "Satelitní · Esri"
-    dpi: int = 500
-    cover_docx: bytes | None = None
+    basemap: str = "OpenStreetMap"
+    dpi: int = 300
+    flight_levels_by_mode: dict[str, Sequence[int]] | None = None
 
 
-def _cover_page(c, source_docx):
-    """Reproduce the authentic ELDIS artwork embedded in COVERAGE MAPS.docx.
-
-    The source template contains a full-page portrait background image;
-    its COVERAGE MAPS title is text in the Word document. We draw that
-    title in the same position to preserve its editability and clarity.
-    """
-    if not source_docx:
-        return False
-    try:
-        with ZipFile(BytesIO(source_docx)) as archive:
-            images = []
-            for name in archive.namelist():
-                if not name.startswith("word/media/"):
-                    continue
-                if not name.lower().endswith((".jpg", ".jpeg", ".png")):
-                    continue
-                content = archive.read(name)
-                with Image.open(BytesIO(content)) as picture:
-                    width, height = picture.size
-                if height > width * 1.25 and width >= 700:
-                    images.append((width * height, content))
-            if not images:
-                raise ValueError("The DOCX template contains no portrait cover artwork.")
-            picture_bytes = max(images, key=lambda item: item[0])[1]
-    except (BadZipFile, OSError, ValueError) as exc:
-        raise ValueError(f"Invalid ELDIS cover template: {exc}") from exc
-
-    c.setPageSize(A4)
-    width, height = A4
-    c.drawImage(ImageReader(BytesIO(picture_bytes)), 0, 0,
-                width=width, height=height, preserveAspectRatio=False)
-    c.setFillColor(colors.HexColor("#28577B"))
-    c.setFont("Helvetica-Bold", 27)
-    c.drawCentredString(width / 2, height * 0.275, "COVERAGE MAPS")
-    c.showPage()
-    return True
+def report_viewport(result):
+    """Equal x/y scale, fitted to configured domain rather than 100 NM."""
+    c = result["config"]
+    radius = float(c.range_km)
+    if c.radar_mode == "PAR-NG":
+        angles = np.deg2rad(result["az"])
+        xs, ys = np.r_[0., radius*np.sin(angles)], np.r_[0., radius*np.cos(angles)]
+        cx, cy = (xs.min()+xs.max())/2, (ys.min()+ys.max())/2
+        half_w, half_h = np.ptp(xs)/2, np.ptp(ys)/2
+        padding = max(half_w, half_h)*.06
+        half_w, half_h = half_w+padding, half_h+padding
+    else:
+        cx = cy = 0.
+        half_w = half_h = radius*1.04
+    ratio = MAP_BOX[2]/MAP_BOX[3]
+    half_h = max(half_h, half_w/ratio)
+    half_w = half_h*ratio
+    return (cx-half_w, cx+half_w, cy-half_h, cy+half_h)
 
 
-def _page(c, title, project, page_number):
-    page_w, page_h = c._pagesize
-    c.setFillColor(NAVY)
-    c.rect(0, page_h - 35, page_w, 35, fill=1, stroke=0)
-    c.setFont("Helvetica-Bold", 10)
-    c.setFillColor(WHITE)
-    c.drawString(MARGIN, page_h - 23, "COVERAGEDIAGRAMS  /  RADAR COVERAGE REPORT")
-    c.setFillColor(NAVY)
-    c.setFont("Helvetica-Bold", 19)
-    c.drawString(MARGIN, page_h - 69, title)
-    c.setFont("Helvetica", 9)
-    c.setFillColor(MUTED)
-    c.drawString(MARGIN, 24, project[:95])
-    c.drawRightString(page_w - MARGIN, 24, f"{page_number:02d}")
-    c.setStrokeColor(colors.HexColor("#DDE7EE"))
-    c.line(MARGIN, 37, page_w - MARGIN, 37)
-
-
-def _paragraph(c, body, x, y, width, size=9.4, leading=14.0, bold=False):
-    style = ParagraphStyle(
-        "report", fontName="Helvetica-Bold" if bold else "Helvetica",
-        fontSize=size, leading=leading, textColor=NAVY,
-        alignment=TA_LEFT, spaceAfter=0,
-    )
-    p = Paragraph(body, style)
-    _, height = p.wrap(width, c._pagesize[1])
-    p.drawOn(c, x, y - height)
-    return y - height
-
-
-def _intro_page(c, project, page_number=1):
-    c.setPageSize(A4)
-    w, h = c._pagesize
-    _page(c, "Coverage Maps", project, page_number)
-    y = h - 100
-    y = _paragraph(c, escape(INTRO[0]), MARGIN, y, w - 2 * MARGIN, 10, 15) - 18
-    y = _paragraph(c, "Coverage Prediction, Preliminary", MARGIN, y,
-                   w - 2 * MARGIN, 13, 17, bold=True) - 13
-    for item in INTRO[1:]:
-        y = _paragraph(c, escape(item), MARGIN, y, w - 2 * MARGIN, 9.4, 13.5) - 13
-    if y < 48:
-        raise ValueError("Report introduction does not fit the portrait page.")
-    c.showPage()
-
-
-
-# Every parameter below is taken from the stored computation result.
-# Editing the workspace after a calculation does not change the report's record.
-_PARAM_LABELS = {
-    "lat": ("Radar latitude", "deg WGS84"),
-    "lon": ("Radar longitude", "deg WGS84"),
-    "radar_mode": ("Radar mode", ""),
-    "antenna_agl": ("Antenna centre height", "m AGL"),
-    "range_km": ("Modelled range", "km"),
-    "step_m": ("Radial sampling step", "m"),
-    "az_step": ("Configured azimuth step", "deg"),
-    "k": ("Effective Earth radius factor (k)", ""),
-    "min_elev": ("Minimum elevation", "deg"),
-    "max_elev": ("Maximum elevation", "deg"),
-    "antenna_tilt_deg": ("Antenna tilt", "deg"),
-    "beam_mode": ("Antenna beam mode", ""),
-    "csc_enabled": ("CSC / antenna pattern enabled", ""),
-    "csc_ref_deg": ("CSC reference elevation", "deg"),
-    "csc_range_km": ("CSC reference range", "km"),
-    "target_m": ("Configured target altitude", "m"),
-    "reference": ("Target altitude reference", ""),
-    "bearing_deg": ("Radar bearing / sector axis", "deg"),
-}
-
-
-def _fmt_value(value):
-    if isinstance(value, bool):
-        return "Enabled" if value else "Disabled"
-    if isinstance(value, float):
-        return f"{value:.6f}".rstrip("0").rstrip(".")
-    return str(value)
-
-
-def _technical_pages(c, result, project, start_page=2):
-    """Portrait A4 settings and complete computed obstacle inventory."""
-    c.setPageSize(A4)
-    w, h = c._pagesize
-    num = start_page
-    y = 0
-
-    def start(title):
-        nonlocal y, num
-        _page(c, title, project, num)
-        num += 1
-        y = h - 100
-
-    def ensure(needed, title):
-        nonlocal y
-        if y - needed < 60:
-            c.showPage()
-            c.setPageSize(A4)
-            start(title)
-
-    def line(label, value, *, indent=0):
-        nonlocal y
-        label = str(label)
-        value = str(value)
-        content = (f"<b>{escape(label)}</b>  {escape(value)}")
-        # Properly wrap long vertex lists, names and source provenance.
-        style = ParagraphStyle("tech-row", fontName="Helvetica", fontSize=8.4,
-                               leading=12.2, textColor=NAVY)
-        paragraph = Paragraph(content, style)
-        _, height = paragraph.wrap(w - 2 * MARGIN - indent, h)
-        ensure(height + 6, "Computation Settings & Obstacles (continued)")
-        paragraph.drawOn(c, MARGIN + indent, y - height)
-        y -= height + 6
-
-    start("Computation Settings & Obstacles")
-    y = _paragraph(c, "The following values describe the actual stored computation, "
-                   "not subsequent edits to the project settings.",
-                   MARGIN, y, w - 2 * MARGIN, 9, 13) - 16
-    y = _paragraph(c, "Radar and Propagation Configuration",
-                   MARGIN, y, w - 2 * MARGIN, 12, 16, bold=True) - 13
-    cfg = result["config"]
-    for key, value in asdict(cfg).items():
-        label, unit = _PARAM_LABELS.get(key, (key.replace("_", " ").title(), ""))
-        line(label + ":", f"{_fmt_value(value)} {unit}".strip())
-    y -= 10
-    ensure(70, "Computation Settings & Obstacles (continued)")
-    y = _paragraph(c, "Calculation Data & Grid", MARGIN, y,
-                   w - 2 * MARGIN, 12, 16, bold=True) - 11
-    source = result.get("source", "Not recorded")
-    line("Terrain / DEM source:", source)
-    line("Site elevation:", f"{_fmt_value(result.get('site_height', 'N/A'))} m AMSL")
-    line("Antenna centre elevation:", f"{_fmt_value(result.get('antenna', 'N/A'))} m AMSL")
-    line("Actual azimuth samples:", len(result["az"]))
-    line("Actual radial samples:", len(result["distance"]))
-    line("Total radar grid samples:", len(result["az"]) * len(result["distance"]))
-    line("Actual azimuth step:", f"{core.actual_azimuth_step(result):g} deg")
-    line("Actual radial step:", f"{float(result['distance'][0]):g} m")
-    line("Calculation completed (UTC):", result.get("completed_at", "Not recorded"))
-    line("Calculation time:", f"{_fmt_value(result.get('duration_s', 'N/A'))} s")
-    line("Height reference for coverage pages:", "Feet AMSL")
-    line("Terrain data gaps:", "Excluded from coverage percentage over known terrain")
-    y -= 10
-
-    obstacles = result.get("obstacles", [])
-    ensure(70, "Computation Settings & Obstacles (continued)")
-    y = _paragraph(c, "Obstacles Included in the Calculation",
-                   MARGIN, y, w - 2 * MARGIN, 12, 16, bold=True) - 10
-    line("Active calculated obstacles:", len(obstacles))
-    if not obstacles:
-        line("Obstacle model:", "No additional obstacles were included. Terrain DEM only.")
-    for index, o in enumerate(obstacles, start=1):
-        ensure(80, "Calculated Obstacles (continued)")
-        y -= 5
-        line(f"Obstacle {index}:", str(o.get("name") or f"Obstacle {index}"))
-        line("Type:", o.get("kind", "point"), indent=13)
-        line("Height above local ground:", f"{_fmt_value(o.get('height_m', 'N/A'))} m AGL", indent=13)
-        if o.get("kind", "point") == "point":
-            line("Position (WGS84):", f"{o.get('lat', 'N/A')}, {o.get('lon', 'N/A')}", indent=13)
-        elif o.get("kind") == "polygon":
-            coords = o.get("coordinates") or []
-            line("Polygon vertices:", len(coords), indent=13)
-            for j, vertex in enumerate(coords, start=1):
-                if isinstance(vertex, (list, tuple)) and len(vertex) == 2:
-                    line(f"Vertex {j} (lat, lon):", f"{vertex[0]}, {vertex[1]}", indent=13)
-        elif o.get("kind") == "arc":
-            line("Start (lat, lon):", f"{o.get('start_lat')}, {o.get('start_lon')}", indent=13)
-            line("End (lat, lon):", f"{o.get('end_lat')}, {o.get('end_lon')}", indent=13)
-        # Include any optional metadata without repeating geometry/fields.
-        known = {"name", "kind", "height_m", "lat", "lon",
-                 "coordinates", "start_lat", "start_lon", "end_lat", "end_lon"}
-        for key, value in o.items():
-            if key not in known:
-                line(key.replace("_", " ").title() + ":", value, indent=13)
-    y -= 9
-    ensure(48, "Calculated Obstacles (continued)")
-    line("Scope:", "Only obstacles stored in the calculated result are listed. "
-         "Informational geodata and wind turbines are excluded unless explicitly "
-         "converted to active calculation obstacles.")
-    c.showPage()
-    return num  # next available page number
-
-
-def _summary_page(c, result, metrics, project, page_number):
-    c.setPageSize(landscape(A4))
-    _page(c, "Coverage Analysis Summary", project, page_number)
-    cfg = result["config"]
-    y = PAGE_H - 92
-    c.setFont("Helvetica", 9)
-    c.setFillColor(MUTED)
-    lines = [
-        f"Radar mode: {cfg.radar_mode}     Site: {cfg.lat:.6f}, {cfg.lon:.6f} WGS84"
-        f"     Range: {cfg.range_km:g} km / {cfg.range_km / 1.852:.1f} NM",
-        f"Antenna: {cfg.antenna_agl:g} m AGL     Tilt: {cfg.antenna_tilt_deg:+g} deg"
-        f"     DEM: {str(result.get('source', 'Source not recorded'))[:45]}",
-    ]
-    for line in lines:
-        c.drawString(MARGIN, y, line)
-        y -= 15
-    y -= 11
-    c.setFont("Helvetica-Bold", 10)
-    c.setFillColor(NAVY)
-    c.drawString(MARGIN, y, "Area-weighted coverage [% of known DEM area]")
-    y -= 16
-    if not metrics:
-        raise ValueError("No flight levels were selected.")
-    available = y - 79
-    bar_h = min(19, available / len(metrics))
-    if bar_h < 7.5:
-        raise ValueError("Too many flight levels for a single summary page.")
-    left, x0, x1 = MARGIN, MARGIN + 105, PAGE_W - MARGIN - 54
-    chart_width = x1 - x0
-    for record in metrics:
-        ft = record["flight_level_ft_amsl"]
-        pct = record["coverage_pct_of_known_area"]
-        pct_total = record["coverage_pct_of_total_domain"]
-        c.setFillColor(NAVY)
-        c.setFont("Helvetica", 8 if bar_h >= 12 else 6.5)
-        c.drawString(left, y - bar_h + 5, f"{ft:,} ft AMSL")
-        c.setFillColor(PALE)
-        c.roundRect(x0, y - bar_h + 3, chart_width, max(3, bar_h - 5), 2, fill=1, stroke=0)
-        if pct is not None:
-            c.setFillColor(BLUE)
-            c.roundRect(x0, y - bar_h + 3, chart_width * pct / 100,
-                        max(3, bar_h - 5), 2, fill=1, stroke=0)
-        c.setFillColor(NAVY)
-        c.setFont("Helvetica-Bold", 8 if bar_h >= 12 else 6.5)
-        c.drawRightString(PAGE_W - MARGIN, y - bar_h + 5,
-                          "N/A" if pct is None else f"{pct:.1f}%")
-        y -= bar_h
-    c.setFillColor(MUTED)
-    c.setFont("Helvetica", 8)
-    c.drawString(MARGIN, 55, "Known DEM coverage is the denominator; missing terrain data is excluded.")
-    c.drawString(MARGIN, 44, "Preliminary geometric prediction, not measured detection probability or contractual acceptance.")
-    c.showPage()
-
-
-def _image_page(c, title, project, page_number, image, caption):
-    _page(c, title, project, page_number)
-    # Compress embedded map image to print-resolution JPEG to avoid huge PDFs.
-    with Image.open(image) as source:
-        reduced = source.convert("RGB")
-        reduced.thumbnail((6600, 4600), Image.Resampling.LANCZOS)
-        encoded = BytesIO()
-        reduced.save(encoded, format="JPEG", quality=95, optimize=True, subsampling=0)
-        encoded.seek(0)
-    reader = ImageReader(encoded)
-    width, height = reader.getSize()
-    # Give the map graphic virtually the entire printable landscape page.
-    box = (MARGIN - 23, 59, PAGE_W - 2 * MARGIN + 46, PAGE_H - 129)
-    x, y, w, h = box
-    scale = min(w / width, h / height)
-    render_w, render_h = width * scale, height * scale
-    c.drawImage(reader, x + (w - render_w) / 2, y + (h - render_h) / 2,
-                width=render_w, height=render_h, mask="auto")
-    c.setFillColor(MUTED)
-    c.setFont("Helvetica", 8)
-    c.drawString(MARGIN, 50, caption[:150])
-    c.showPage()
-
-
-def _report_basemap(config, options, viewport):
-    """Load the exact exported viewport; optionally blend aviation chart tiles.
-
-    The aviation overlay is applied to the reprojected OSM image, before
-    radar polygons and range rings are drawn by the regular report renderer.
-    """
-    use_aip = options.basemap == "OpenStreetMap + OpenAIP"
-    base_provider = "OpenStreetMap" if use_aip else options.basemap
-    base = core.load_basemap(config, viewport=viewport, out_size=(1300, 1300),
-                             provider=base_provider)
-    if base is None or base.get("image") is None:
-        raise ValueError("Mapový podklad není dostupný; PDF nebylo vytvořeno.")
-    if not use_aip:
-        return base
-
-    key = configured_key()
-    if not key:
-        raise ValueError("Pro export OpenStreetMap + OpenAIP nastav OPENAIP_API_KEY.")
-    # The OpenAIP raster service uses transparent chart tiles, so a correctly
-    # reprojected overlay can be composited in the same AEQD pixel geometry.
-    provider_name = "_pdf_openaip_overlay"
-    if provider_name in core.BASEMAP_PROVIDERS:
-        raise RuntimeError("OpenAIP report provider collision.")
-    core.BASEMAP_PROVIDERS[provider_name] = {
-        "cache": "openaip_report",
-        "url": OPENAIP_TILE_URL.format(z="{z}", x="{x}", y="{y}",
-                                        key=quote(key, safe="")),
-        "max_zoom": 18,
-        "attribution": "Aeronautical data © OpenAIP",
-    }
-    try:
-        aviation = core.load_basemap(config, viewport=viewport,
-                                     out_size=(1300, 1300), provider=provider_name)
-    finally:
-        core.BASEMAP_PROVIDERS.pop(provider_name, None)
-    if aviation is None or aviation.get("image") is None:
-        raise ValueError("Letecké dlaždice OpenAIP nejsou dostupné; PDF nebylo vytvořeno.")
-    if not np.any(np.asarray(aviation["image"])[..., 3]):
-        raise ValueError("OpenAIP vrátil prázdnou mapu; PDF nebylo vytvořeno.")
-    background = Image.fromarray(np.asarray(base["image"], dtype=np.uint8), "RGBA")
-    chart = Image.fromarray(np.asarray(aviation["image"], dtype=np.uint8), "RGBA")
-    chart.putalpha(chart.getchannel("A").point(lambda value: int(value * 0.88)))
-    base["image"] = np.asarray(Image.alpha_composite(background, chart))
-    base["provider"] = options.basemap
-    base["attribution"] = "© OpenStreetMap contributors · Aeronautical data © OpenAIP"
+def _report_basemap(config, options, viewport, *, progress=None):
+    size = tuple(math.ceil(points/72*options.dpi) for points in MAP_BOX[2:])
+    base = _load_print_tiles(config, viewport, "OpenStreetMap", progress,
+                            out_size=size, max_tiles=196)
+    if base is None or base.get("image") is None or not np.all(base["image"][..., 3] == 255):
+        raise ValueError("Mapový podklad OpenStreetMap není úplný; PDF nebylo vytvořeno.")
     return base
 
 
-def generate_coverage_report_pdf(result: dict, options: CoverageReportOptions, *, progress=None) -> bytes:
-    """Build one PDF independently of ZIP, KML and raster exports."""
-    if result is None or "config" not in result:
+def _label(c, text, x, y, *, size=9, align="center"):
+    width = stringWidth(text, "Helvetica", size)
+    left = x-width/2 if align == "center" else x
+    c.setFillColor(colors.white)
+    c.roundRect(left-3, y-3, width+6, size+5, 2, fill=1, stroke=0)
+    c.setFillColor(NAVY)
+    c.setFont("Helvetica", size)
+    c.drawString(left, y, text)
+
+
+def _header(c, config, level):
+    y = PAGE_H-MARGIN-HEADER_H
+    c.setFillColor(colors.white)
+    c.setStrokeColor(NAVY)
+    c.setLineWidth(.8)
+    c.rect(MARGIN, y, PAGE_W-2*MARGIN, HEADER_H, fill=1, stroke=1)
+    widths = [.36, .14, .21, .29]
+    lat = f"{abs(config.lat):.6f}° {'N' if config.lat >= 0 else 'S'}"
+    lon = f"{abs(config.lon):.6f}° {'E' if config.lon >= 0 else 'W'}"
+    mode = core.RADAR_LABELS.get(config.radar_mode, config.radar_mode)
+    values = (("RADAR SITE · WGS84", f"{lat}, {lon}"), ("RADAR", mode),
+              ("CONFIGURED RANGE", f"{config.range_km/core.NM_TO_KM:g} NM"),
+              ("FLIGHT LEVEL · NOMINAL ISA", f"FL {level/100:03g}  /  {level:,} ft AMSL"))
+    x = MARGIN
+    for i, ((title, value), fraction) in enumerate(zip(values, widths)):
+        if i:
+            c.line(x, y, x, y+HEADER_H)
+        c.setFillColor(MUTED)
+        c.setFont("Helvetica", 8.5)
+        c.drawString(x+10, y+29, title)
+        c.setFillColor(NAVY)
+        c.setFont("Helvetica-Bold", 12 if i in (0, 3) else 15)
+        c.drawString(x+10, y+10, value)
+        x += fraction*(PAGE_W-2*MARGIN)
+
+
+def _coverage_page(c, result, level, background, viewport, project, number):
+    x, y, w, h = MAP_BOX
+    xmin, xmax, ymin, ymax = viewport
+    scale = w/((xmax-xmin)*1000)
+    def point(px, py):
+        return x+(px-xmin*1000)*scale, y+(py-ymin*1000)*scale
+    c.saveState()
+    clip = c.beginPath()
+    clip.rect(x, y, w, h)
+    c.clipPath(clip, stroke=0, fill=0)
+    c.drawImage(background, x, y, width=w, height=h)
+    polygons = core.coverage_polygons(result, core.status_at_height(result, level*core.FT_TO_M))
+    c.saveState()
+    c.setFillColor(COVERAGE_COLOR)
+    c.setStrokeColor(COVERAGE_COLOR)
+    c.setFillAlpha(.33)
+    c.setLineWidth(.65)
+    for polygon in polygons:
+        path = c.beginPath()
+        for ring in (polygon.exterior, *polygon.interiors):
+            coordinates = list(ring.coords)
+            path.moveTo(*point(*coordinates[0]))
+            for px, py in coordinates[1:]:
+                path.lineTo(*point(px, py))
+            path.close()
+        c.drawPath(path, fill=1, stroke=1, fillMode=0)
+    c.restoreState()
+    cfg = result["config"]
+    sx, sy = point(0., 0.)
+    range_nm = cfg.range_km/core.NM_TO_KM
+    interval = 50 if range_nm > 150 else 20
+    if cfg.radar_mode != "PAR-NG":
+        for nm in [*np.arange(interval, range_nm-1e-6, interval), range_nm]:
+            radius = nm*core.NM_TO_KM*1000*scale
+            c.setStrokeColor(NAVY)
+            c.setLineWidth(.5)
+            c.setDash(2, 3)
+            c.circle(sx, sy, radius, stroke=1, fill=0)
+            _label(c, f"{nm:g} NM", sx+radius*.7071, sy+radius*.7071)
+        c.setDash()
+    for color, thickness in ((colors.white, 4), (NAVY, 1.7)):
+        c.setStrokeColor(color)
+        c.setLineWidth(thickness)
+        c.line(sx-5, sy, sx+5, sy)
+        c.line(sx, sy-5, sx, sy+5)
+    _label(c, "N", x+w-21, y+h-24, size=12)
+    c.setStrokeColor(NAVY)
+    c.setLineWidth(1.4)
+    c.line(x+w-21, y+h-55, x+w-21, y+h-33)
+    c.line(x+w-21, y+h-33, x+w-25, y+h-40)
+    c.line(x+w-21, y+h-33, x+w-17, y+h-40)
+    target_nm = (xmax-xmin)/core.NM_TO_KM*.12
+    power = 10**math.floor(math.log10(target_nm))
+    scale_nm = max(v*power for v in (.1, .2, .5, 1, 2, 5, 10) if v*power <= target_nm)
+    length = scale_nm*core.NM_TO_KM*1000*scale
+    _label(c, f"{scale_nm:g} NM", x+15+length/2, y+22, size=10)
+    for color, thickness in ((colors.white, 5), (NAVY, 2)):
+        c.setStrokeColor(color)
+        c.setLineWidth(thickness)
+        c.line(x+15, y+14, x+15+length, y+14)
+    if not polygons:
+        _label(c, "No coverage at this altitude", x+w/2, y+h/2, size=14)
+    _label(c, "© OpenStreetMap contributors", x+w-158, y+9, align="left")
+    _label(c, "Coverage", x+25, y+h-21, size=10, align="left")
+    c.setFillColor(COVERAGE_COLOR)
+    c.rect(x+10, y+h-21, 10, 10, fill=1, stroke=0)
+    if not np.all(result["known"]):
+        _label(c, "Missing DEM excluded", x+10, y+h-40, align="left")
+    c.restoreState()
+    c.setStrokeColor(NAVY)
+    c.setLineWidth(.5)
+    c.rect(x, y, w, h, fill=0, stroke=1)
+    _header(c, cfg, level)
+    c.setFillColor(MUTED)
+    c.setFont("Helvetica", 8)
+    title = project
+    while title and stringWidth(title, "Helvetica", 8) > w-65:
+        title = title[:-1]
+    c.drawString(MARGIN, 7, title)
+    c.drawRightString(PAGE_W-MARGIN, 7, str(number))
+    c.showPage()
+
+
+def generate_coverage_report_pdf(result: dict, options: CoverageReportOptions, *,
+                                 progress=None, additional_results=()) -> bytes:
+    """One cached OSM image per radar, native vector FL paths, shared intro."""
+    results = (result, *additional_results)
+    if any(r is None or "config" not in r for r in results):
         raise ValueError("Compute radar coverage before generating the report.")
-    levels = sorted({int(ft) for ft in options.flight_levels_ft}, reverse=True)
-    if not levels or any(ft <= 0 for ft in levels):
-        raise ValueError("Select at least one valid flight altitude.")
+    jobs = []
+    for r in results:
+        try:
+            selected = (options.flight_levels_by_mode or {}).get(
+                r["config"].radar_mode, options.flight_levels_ft)
+            raw = tuple(float(ft) for ft in selected)
+            if not raw or any(not math.isfinite(ft) or ft <= 0 or not ft.is_integer() for ft in raw):
+                raise ValueError()
+            jobs.append((r, sorted({int(ft) for ft in raw})))
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("Select at least one valid integer flight altitude.") from None
     if options.basemap not in REPORT_BASEMAP_OPTIONS:
-        raise ValueError("Unsupported report basemap selection.")
-    if options.dpi not in (500,):
-        raise ValueError("DPI must be 500.")
-    project = (options.project_name or "Radar Coverage Study").strip()[:95]
-    total = len(levels) + 5
-    def notify(done, message):
-        if progress is not None:
+        raise ValueError("Coverage report requires the OpenStreetMap basemap.")
+    if options.dpi not in (300, 500):
+        raise ValueError("Map resolution must be 300 or 500 DPI.")
+    total, done = sum(len(levels)+1 for _, levels in jobs)+1, 0
+    def notify(message):
+        if progress:
             progress(done, total, message)
-    notify(0, "Preparing coverage statistics")
-    metrics = customer_metrics(result, levels)
-    notify(1, "Loading basemap")
-    # Match the basemap viewport to the full exported plot, including the
-    # outer reference range ring. Otherwise a 60 NM radar produces a 60 NM
-    # square of tiles inside a plot expanded to the 100 NM reference ring.
-    config = result["config"]
-    radar_mode = str(config.radar_mode).upper()
-    if radar_mode == "PAR-NG":
-        view_radius_km = float(config.range_km)
-    else:
-        outer_ring_nm = 260 if "SSR" in radar_mode else 100
-        view_radius_km = max(float(config.range_km), outer_ring_nm * 1.852) * 1.035
-    viewport = (-view_radius_km, view_radius_km,
-                -view_radius_km, view_radius_km)
-    # Fetch/reproject once: all report maps share the same AEQD geometry.
-    basemap = _report_basemap(config, options, viewport)
-    if basemap is None or basemap.get("image") is None:
-        raise ValueError("Selected basemap is unavailable. Report not generated.")
-    notify(2, "Preparing report pages")
+    notify("Preparing ELDIS introduction")
+    intro = PdfReader(INTRO_PATH)
+    project = (options.project_name or "Radar Coverage Study").strip()
     buffer = BytesIO()
-    pdf = Canvas(buffer, pagesize=(PAGE_W, PAGE_H), pageCompression=1)
-    pdf.setTitle(f"Coverage Maps - {project}")
-    pdf.setAuthor("COVERAGEDIAGRAMS")
-    pdf.setSubject("Preliminary engineering radar coverage prediction")
-    has_cover = _cover_page(pdf, options.cover_docx)
-    _intro_page(pdf, project, page_number=2 if has_cover else 1)
-    next_page = _technical_pages(pdf, result, project, start_page=3 if has_cover else 2)
-    for start in range(0, len(metrics), 30):
-        _summary_page(pdf, result, metrics[start:start+30], project, page_number=next_page)
-        next_page += 1
-    notify(3, "Rendering terrain map")
-    with TemporaryDirectory(prefix="cd_coverage_report_") as temp:
-        png = Path(temp) / "figure.png"
-        core.export_map_image(png, result, "Terén", dpi=options.dpi,
-                              english=True, theme="light", alpha=1.0)
-        _image_page(pdf, "Terrain Model Used for Coverage Calculation",
-                    project, next_page, png,
-                    f"Terrain sampled by the radar model. DEM: {str(result.get('source', 'not recorded'))[:90]}. Elevation in metres AMSL.")
-        notify(4, "Terrain map completed")
-        for n, item in enumerate(metrics, start=next_page + 1):
-            level = item["flight_level_ft_amsl"]
-            notify(4 + n - next_page - 1, f"Rendering FL {n-next_page}/{len(metrics)}: {level:,} ft AMSL")
-            core.export_map_image(png, result, "Vybrané výšky",
-                                  basemap=basemap, levels_ft=(level,),
-                                  alpha=0.43, dpi=options.dpi,
-                                  english=True, theme="light", report_layout=True)
-            coverage = item["coverage_pct_of_known_area"]
-            caption = (f"Altitude: {level:,} ft AMSL  |  Area-weighted coverage: "
-                       + ("N/A" if coverage is None else f"{coverage:.2f}%")
-                       + f"  |  Map: {options.basemap}  |  " + str(basemap.get("attribution", "Esri")))
-            _image_page(pdf, f"Coverage Diagram - {level:,} ft AMSL",
-                        project, n, png, caption)
-    notify(total-1, "Finalizing PDF")
+    pdf = Canvas(buffer, pagesize=landscape(A4), pageCompression=1)
+    number = len(intro.pages)+1
+    for r, levels in jobs:
+        mode = core.RADAR_LABELS.get(r["config"].radar_mode, r["config"].radar_mode)
+        viewport = report_viewport(r)
+        base = _report_basemap(r["config"], options, viewport,
+                               progress=lambda msg: notify(f"{mode} · {msg}"))
+        if base is None or base.get("image") is None:
+            raise ValueError("OpenStreetMap basemap is unavailable. Report not generated.")
+        background = ImageReader(Image.fromarray(base["image"]).convert("RGB"))
+        del base
+        done += 1
+        notify(f"{mode} · OpenStreetMap ready")
+        for level in levels:
+            _coverage_page(pdf, r, level, background, viewport, project, number)
+            number += 1
+            done += 1
+            notify(f"{mode} · {level:,} ft AMSL ready")
     pdf.save()
-    data = buffer.getvalue()
-    notify(total, "PDF ready")
-    return data
+    writer = PdfWriter()
+    writer.append(intro)
+    writer.append(PdfReader(BytesIO(buffer.getvalue())))
+    writer.add_metadata({"/Title": f"Coverage Maps - {project}", "/Author": "COVERAGEDIAGRAMS",
+        "/Subject": "Native vector coverage · WGS84 / local AEQD · nominal ISA altitudes"})
+    output = BytesIO()
+    writer.write(output)
+    done = total
+    notify("PDF ready")
+    return output.getvalue()

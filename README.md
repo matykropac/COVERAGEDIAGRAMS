@@ -2,6 +2,7 @@
 
 ## Technická a vývojová dokumentace (engineering baseline)
 
+- [ASR: PSR + SSR a PDF atlas A4 s OpenStreetMap](docs/ASR_AND_PDF.md)
 - [Přiblížení PAR podle RWY, inspektor bodu a export analýzy](docs/PAR_APPROACH.md)
 - [PAR: oprava zubatých vrstev, modelové předpoklady a reprodukovatelné testy](docs/PAR_COVERAGE_VALIDATION.md)
 - [Software Design Description — architektura a datové toky](docs/engineering/SOFTWARE_DESIGN_DESCRIPTION.md)

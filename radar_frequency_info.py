@@ -56,6 +56,12 @@ def radar_echo_power_dbw(frequency_mhz,slant_range_km,*,power_w,
 def frequency_report(mode):
     if mode not in RADAR_UI_MODES:
         raise ValueError(f"Neznámý radarový systém: {mode!r}")
+    if mode=="ASR":
+        psr,ssr=frequency_report("PSR"),frequency_report("SSR")
+        return {"headline":psr["headline"]+" + SSR 1030 / 1090 MHz",
+                "method":"RF ROVNICE · PSR a SSR jako dva samostatné výpočty",
+                "rows":psr["rows"]+ssr["rows"],
+                "note":"ASR počítá PSR složku RL-2000 a SSR samostatně. "+psr["note"]+" "+ssr["note"]}
     if mode=="SSR":
         uplink=float(SSR_ASSUMPTIONS["uplink_mhz"])
         downlink=float(SSR_ASSUMPTIONS["downlink_mhz"])
@@ -109,9 +115,7 @@ def frequency_report(mode):
         "headline":"RL-2000 · 2812 / 2828 / 2844 / 2860 MHz",
         "method":"RF ROVNICE · skutečné 4 nosné pro ideální echo; krytí geometrické",
         "rows":rows,
-        "note":("ASR zde představuje pouze PSR složku RL-2000, nikoliv "
-                "integrovaný PSR+SSR model. " if mode=="ASR" else "")
-               +"Y7252A dokládá 25 kW a LOW 34,3 dBi. "
+        "note":"Y7252A dokládá 25 kW a LOW 34,3 dBi. "
                "Ideální echo není detekční pravděpodobnost, a proto dosavadní "
                "mapu terénního krytí svévolně nepřekalibrováváme.",
     }
