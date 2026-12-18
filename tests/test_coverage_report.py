@@ -224,3 +224,12 @@ def test_par_parameter_page_reports_stored_bearing_sector_and_reference_band(bas
     for value in ("PAR", "355° / -15° to +15°", "9100-9300 (band)", "40 km"):
         assert value in text
     assert "SSR" not in text
+
+
+def test_parameter_page_preserves_czech_pattern_and_project_names(basemap):
+    r = result_fixture("SSR", 256)
+    data = report.generate_coverage_report_pdf(r, report.CoverageReportOptions(
+        project_name="Přehled parametrů · Žďár", flight_levels_ft=(1000,)))
+    text = PdfReader(BytesIO(data)).pages[3].extract_text()
+    assert "Přehled parametrů · Žďár" in text
+    assert r["antenna_pattern"].name in text

@@ -7,12 +7,14 @@ from xml.sax.saxutils import escape
 import math
 import numpy as np
 from PIL import Image
+from matplotlib import get_data_path
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.utils import ImageReader
-from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfbase.pdfmetrics import getRegisteredFontNames, registerFont, stringWidth
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Paragraph, Table, TableStyle
 import radar_core as core
@@ -75,13 +77,20 @@ def _parameter_values(result):
 
 def _parameters_page(c, results, project, number):
     """One short vector table shared by the PSR/SSR atlas (or a single radar)."""
+    # Matplotlib ships these fonts on Cloud and in both packaged desktop builds.
+    # Embed them so stored Czech project/pattern names survive PDF export.
+    regular, bold = "CoverageSummary", "CoverageSummary-Bold"
+    font_dir = Path(get_data_path()) / "fonts" / "ttf"
+    for name, filename in ((regular, "DejaVuSans.ttf"), (bold, "DejaVuSans-Bold.ttf")):
+        if name not in getRegisteredFontNames():
+            registerFont(TTFont(name, str(font_dir / filename)))
     margin, width = 36., PAGE_W-72.
     c.setFillColor(NAVY)
-    c.setFont("Helvetica-Bold", 24)
+    c.setFont(bold, 24)
     c.drawString(margin, PAGE_H-55, "RADAR PARAMETERS")
-    c.setFont("Helvetica", 12)
+    c.setFont(regular, 12)
     title = project
-    while title and stringWidth(title, "Helvetica", 12) > width:
+    while title and stringWidth(title, regular, 12) > width:
         title = title[:-1]
     c.drawString(margin, PAGE_H-78, title)
 
@@ -89,10 +98,10 @@ def _parameters_page(c, results, project, number):
     labels = list(values[0])
     if not any(r["config"].radar_mode == "PAR-NG" for r in results):
         labels.remove("Azimuth / sector")
-    body = ParagraphStyle("parameter", fontName="Helvetica", fontSize=12,
+    body = ParagraphStyle("parameter", fontName=regular, fontSize=12,
                           leading=16, textColor=NAVY)
     heading = ParagraphStyle("parameter-heading", parent=body,
-                             fontName="Helvetica-Bold", textColor=colors.white)
+                             fontName=bold, textColor=colors.white)
     def cell(text, style=body):
         text = str(text)
         if len(text) > 160:
